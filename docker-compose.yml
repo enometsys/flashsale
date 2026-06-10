@@ -173,7 +173,7 @@ services:
     image: grafana/k6:0.54.0
     profiles: ['stress']
     volumes:
-      - ./tools/load-test:/scripts:ro
+      - ./test/load-test:/scripts:ro
     environment:
       BASE_URL: http://server:3000
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}

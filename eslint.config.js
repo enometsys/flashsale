@@ -54,7 +54,7 @@ export default tseslint.config(
   // k6 load script runs in the k6 runtime with its own globals; it isn't part of
   // the TS build, so relax the rules that don't apply there.
   {
-    files: ['tools/load-test/**/*.js'],
+    files: ['test/load-test/**/*.js'],
     languageOptions: {
       globals: { __ENV: 'readonly', __VU: 'readonly', __ITER: 'readonly', console: 'readonly' },
     },

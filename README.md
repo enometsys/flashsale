@@ -113,14 +113,14 @@ packages/
   sdk/         # PurchaseResult enum + API DTOs + Lua-code → HTTP mapping (@flashsale/sdk)
 infra/
   nginx/       # load-balancer config
-tools/
-  load-test/   # k6 load script
+test/
+  load-test/   # k6 load script (system-level load/stress)
 docs/          # architecture.md, api-spec.md
 docker-compose.yml  # full-stack orchestration
 turbo.json     # build/dev/test task pipeline
 ```
 
-`apps/*` = frontends, `services/*` = runnable backend processes, `packages/*` = shared libraries, `infra/*` = runtime/deployment config, `tools/*` = dev & test tooling. `dev`, `build`, and `test` run through Turborepo (`turbo run …`).
+`apps/*` = frontends, `services/*` = runnable backend processes, `packages/*` = shared libraries, `infra/*` = runtime/deployment config, `test/*` = system-level load/stress tests (per-package unit/integration tests live in each package's own `test/`). `dev`, `build`, and `test` run through Turborepo (`turbo run …`).
 
 ## Prerequisites
 
