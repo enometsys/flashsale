@@ -15,6 +15,7 @@ async function main(): Promise<void> {
     corsOrigins: env.corsOrigins,
     trustProxy: env.trustProxy,
     rateLimit: env.rateLimit,
+    maxInflight: env.maxInflight,
     secureCookies: env.secureCookies,
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
   });

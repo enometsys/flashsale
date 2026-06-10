@@ -7,7 +7,9 @@ HTTP-only **session cookie**. `POST /api/sale/purchase` and `GET /api/sale/secur
 derive the `userId` from that cookie — it is never read from the request body or
 query — and return `401 UNAUTHENTICATED` without a valid session. Security headers
 are set by Helmet; CORS is restricted to an allowlist; per-IP **rate limiting**
-(nginx + Fastify) returns `429 RATE_LIMITED` when exceeded.
+(nginx + Fastify) returns `429 RATE_LIMITED` when exceeded. Under extreme load a
+worker may also **shed** a request at the door with `503 BUSY` (in-flight
+concurrency cap) before it reaches the hot path; `/health` is never shed.
 
 All responses include `Content-Type: application/json`.
 
@@ -83,6 +85,7 @@ it. No request body. Idempotent per user.
 | Sale not started | `403` | `SALE_NOT_STARTED` | `-3` |
 | No/expired session | `401` | `UNAUTHENTICATED` | — |
 | Rate limit exceeded | `429` | `RATE_LIMITED` | — |
+| Shed by in-flight cap (load shedding) | `503` | `BUSY` | — |
 | Sale not seeded / Redis unavailable | `503` | `SERVICE_UNAVAILABLE` | `-4` / — |
 
 ```json

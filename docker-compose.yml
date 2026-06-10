@@ -92,6 +92,8 @@ services:
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
       # Per-IP rate limit (0 disables — used by the single-source load test).
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-60}
+      # In-flight concurrency cap per worker; excess sheds 503 BUSY (0 disables).
+      MAX_INFLIGHT: ${MAX_INFLIGHT:-200}
       TRUST_PROXY: 'true'
     depends_on:
       redis:

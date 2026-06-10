@@ -89,13 +89,15 @@ return 0                                                   -- SUCCESS
 | **Stateless workers behind Nginx** | Scale out by adding replicas; no sticky sessions | Requires an external store for all state (which we have) |
 | **Server-issued session identity** | `userId` is bound to a signed, HTTP-only cookie via `POST /api/session` and read server-side — never trusted from the body, so it can't be spoofed per request | No password/verification step, so a determined actor can still mint many identities; the real anti-abuse control at that point is rate limiting + (future) verified accounts |
 | **Per-IP rate limiting (nginx + Fastify)** | A flash sale is a prime abuse/DoS target; throttle at the edge and the app | A single-source load test must disable it (`RATE_LIMIT_MAX=0`) since one IP isn't representative |
+| **In-flight load shedding (`MAX_INFLIGHT`)** | Bounds a worker's total concurrency (not just per-IP rate); over the cap it fails fast with `503 BUSY` before the hot path, so a herd spread over many IPs can't collapse the event loop | Sheds whole requests rather than queuing them; a virtual waiting room is the gentler (future) alternative |
 | **Window check via Redis `TIME` inside Lua** | No dependence on (possibly skewed) API replica clocks; no time-of-check/time-of-use gap | Relies on Redis 7+ effects replication to stay deterministic |
 | **Fail closed on Redis errors (503)** | Never risk overselling via a DB fallback | Availability dips if Redis is down; answer is Redis HA (Sentinel/Cluster) |
 
 ### Implemented vs. conceptual
 
-- **Implemented & live here:** Nginx LB (rate-limited, with timeouts + retry), 3 Fastify workers (Helmet, CORS allowlist, session auth, rate limiting), Redis + Lua, Redis Streams + 2 real consumers (dead-letter + poison handling), Postgres with unique constraints, React SPA, full test suite (server unit/integration/stress, consumer stream+DB, frontend component) incl. a k6 load test that asserts the no-oversell invariant.
+- **Implemented & live here:** Nginx LB (rate-limited, with timeouts + retry), 3 Fastify workers (Helmet, CORS allowlist, session auth, rate limiting, in-flight load shedding), Redis + Lua, Redis Streams + 2 real consumers (dead-letter + poison handling), Postgres with unique constraints, React SPA, full test suite (server unit/integration/stress, consumer stream+DB, frontend component) incl. a k6 load test that asserts the no-oversell invariant.
 - **Conceptual (documented, not built):** Redis HA failover, cloud autoscaling/ALB, verified user accounts + payment step with reservation TTL, multi-region clock sync, Redis Cluster (keys are already hash-tagged `sale:{id}:…` for it). See [docs/architecture.md](docs/architecture.md).
+- **Documented scale-out paths (next progressions):** **stock bucketing** (split the hot `stock` key into N sub-counters once a single key nears its throughput ceiling) and a **dedicated log broker** (Redpanda/Kafka via the transactional-outbox + relay pattern, with a consumer-side dead-letter topic). Both are written up with their trade-offs in [docs/architecture.md](docs/architecture.md#scaling-next-stock-bucketing-the-hot-key-ceiling) — deliberately not built, since the Redis-Streams pipeline already provides an atomic outbox, at-least-once delivery, and dead-lettering.
 
 ## Project structure
 

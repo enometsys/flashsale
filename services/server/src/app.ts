@@ -15,6 +15,7 @@ import type { PurchaseRedis } from './redis.js';
 import type { RateLimitConfig } from './env.js';
 import { SaleService, SaleNotSeededError } from './services/saleService.js';
 import { registerSaleRoutes } from './routes/sale.js';
+import { registerLoadShedding } from './plugins/loadShed.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -41,6 +42,8 @@ export interface BuildAppOptions {
   trustProxy?: boolean;
   /** Per-IP rate limit, or `false`/omit to disable. */
   rateLimit?: RateLimitConfig | false;
+  /** Max concurrent in-flight requests per worker before shedding (`<=0`/omit disables). */
+  maxInflight?: number;
   /** Marks cookies `Secure` (production behind HTTPS). */
   secureCookies?: boolean;
   logger?: FastifyServerOptions['logger'];
@@ -54,6 +57,10 @@ export function buildApp(opts: BuildAppOptions): FastifyInstance {
     trustProxy: opts.trustProxy ?? false,
   });
   const service = new SaleService(opts.redis, opts.saleId);
+
+  // Load shedding first, so an over-capacity worker rejects with 503 BUSY before
+  // spending any work on auth, rate-limit lookups, or the Redis hot path.
+  registerLoadShedding(app, opts.maxInflight ?? 0);
 
   // Security headers. CSP is disabled here because this is a pure JSON API; the
   // SPA's CSP is set at the nginx layer that serves the static bundle.

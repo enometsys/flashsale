@@ -115,8 +115,8 @@ Keys are wrapped in a `{saleId}` **hash tag** so all four land on the same Redis
 | DB row-lock on inventory | Decision moved to single-threaded Redis; the DB only does async inserts, never the hot decrement |
 | Synchronous DB writes on the request path | Queue + async consumers; the response never waits on Postgres |
 | Single Redis throughput | One round-trip Lua (>100k ops/s on a single node); Redis Cluster with hash-tagged keys is the scale path |
-| Worker saturation | Stateless → add replicas behind Nginx (the headline scaling story) |
-| Thundering herd at sale start | Edge + app rate-limiting (implemented); frontend backs its poll off once the sale ends; `status` is a candidate for a short-TTL edge cache |
+| Worker saturation | Stateless → add replicas behind Nginx (the headline scaling story); each worker also **sheds load** above an in-flight cap (`503 BUSY`) so a saturated event loop fails fast instead of collapsing |
+| Thundering herd at sale start | **Admission control** — per-IP rate limiting (nginx + Fastify) bounds each client's rate, in-flight load shedding bounds a worker's total concurrency; frontend backs its poll off once the sale ends; `status` is a candidate for a short-TTL edge cache |
 | Consumer lag | Consumers scale independently; the stream buffers; backpressure never reaches the user |
 
 The headline: the only globally-serialized operation is one O(1) Lua script; everything else scales horizontally.
@@ -125,7 +125,7 @@ The headline: the only globally-serialized operation is one O(1) Lua script; eve
 
 **Implemented and live in this repo:** Nginx LB, multiple Fastify workers, Redis + Lua, Redis Streams + real consumer(s), Postgres with unique constraints, React SPA, and the full test suite including stress.
 
-**Implemented security:** server-issued **session identity** (signed HTTP-only cookie via `POST /api/session`; identity never trusted from the request body), per-IP **rate limiting** (nginx + Fastify), Helmet security headers, a CORS allowlist, and a token-gated admin reset that is **off by default**.
+**Implemented security & admission control:** server-issued **session identity** (signed HTTP-only cookie via `POST /api/session`; identity never trusted from the request body), per-IP **rate limiting** (nginx + Fastify), **in-flight load shedding** (a per-worker concurrency cap that returns `503 BUSY` before the hot path — `MAX_INFLIGHT`), Helmet security headers, a CORS allowlist, and a token-gated admin reset that is **off by default**.
 
 **Conceptual / documented only:** Redis HA (Sentinel/Cluster + replica failover; keys are already hash-tagged for Cluster), cloud autoscaling/ALB, **verified accounts** (the session binds an *asserted* identifier but there's no password/email verification, so anti-sybil ultimately needs verified accounts + rate limiting), a payment step with reservation TTL to release unpaid stock, and multi-region concerns. Each is called out explicitly so the gap is a deliberate scoping choice, not an oversight.
 
@@ -137,3 +137,34 @@ The headline: the only globally-serialized operation is one O(1) Lua script; eve
 - **`remaining` is advisory** — the Lua script is the sole authority, so a stale "1 left" that resolves to `SOLD_OUT` is expected behavior, not a bug.
 - **Session-issued identity** — `userId` is bound to a signed cookie and read server-side, so it can't be spoofed per request; without account verification, rate limiting is the remaining anti-abuse layer.
 - **Window governed by Redis `TIME`** — read inside the Lua script, so the boundary check is immune to API-replica clock skew (relies on Redis 7+ effects replication to stay deterministic).
+
+## Admission control
+
+The biggest real-world lever in a flash sale is *not letting most requests reach the inventory counter*. Two complementary layers are implemented:
+
+1. **Rate limiting (per-client *rate*)** — nginx at the edge plus `@fastify/rate-limit` (Redis-backed, shared across workers) bound how many requests a single IP may make per window; excess gets `429 RATE_LIMITED`. This kills the "one client spamming Buy Now" storm.
+2. **Load shedding (per-worker *concurrency*)** — each worker admits at most `MAX_INFLIGHT` concurrent requests; beyond that it replies `503 BUSY` immediately in an `onRequest` hook, before auth or the Redis hot path. This protects the event loop from a thundering herd that's spread across many IPs (which the rate limiter alone wouldn't catch). `/health` is never shed so containers don't flap.
+
+These are the 80/20 of industry admission control. The heavier next step is a **virtual waiting room** (signed admission tokens + batch admission + frontend polling, à la Shopify's checkout throttle / Queue-it), which admits users in controlled waves rather than rejecting them — documented as a future progression, not built.
+
+## Scaling next: stock bucketing (the hot-key ceiling)
+
+The single `sale:{id}:stock` key is serialized by Redis's single thread, so one node tops out around ~100k–200k ops/s. For a product hot enough to exceed that, the industry fix (Alibaba/Trip.com seckill) is **stock bucketing**: split the inventory into *N* sub-counters and spread contention across them.
+
+- Seed `N` buckets, e.g. `sale:{id}:stock:0 … :N-1`, each holding `totalStock / N`.
+- On purchase, the Lua script deducts from a bucket chosen by hashing the `userId` (stable per user) or round-robin; if that bucket is empty, fall through to the next.
+- On Redis Cluster the buckets live on different slots (drop them out of the `{saleId}` hash tag), so deductions parallelize across shards.
+
+**Trade-off:** buckets can report "sold out" while another bucket still has stock (transient false-negative), so a small rebalancing/spillover pass is needed near the end of the sale. Adopt only when a single key is genuinely the bottleneck — for one product at moderate scale, the single key is simpler and correct.
+
+## Scaling next: a dedicated broker (Redpanda/Kafka) via outbox + relay
+
+Redis Streams serves here as the message bridge, and it's a legitimate one (atomic `XADD` inside the decision, consumer groups, PEL/`XAUTOCLAIM` replay, a dead-letter stream). At larger scale or for cross-system fan-out you'd move to a **dedicated log broker** (Redpanda/Kafka, the open-source analogue of Alibaba's RocketMQ) for partitioning, retention, and replayable offsets.
+
+The catch: you **cannot atomically commit across Redis and Kafka** (the dual-write problem), so the correct pattern is the **transactional outbox**:
+
+- Keep the Lua `XADD` exactly as-is — it becomes the **atomic outbox** (the order event is committed in the same step as the stock decrement).
+- Add a **relay**: a "dumb pump" that reads the outbox stream and publishes to the broker with `acks=all` + idempotent producer, retrying transient broker outages and only `XACK`-ing after the broker confirms. It needs no dead-letter logic of its own — the outbox + at-least-once retry *is* the guarantee, and the entries come from our own trusted Lua.
+- The **consumer** reads the broker → Postgres. This is where the **dead-letter queue belongs** in a Kafka pipeline — a dead-letter *topic* (`orders.DLT`) for genuinely non-retryable (poison) messages, with transient DB errors retried (offset uncommitted, backoff, circuit breaker) rather than dead-lettered. The idempotent insert stays mandatory.
+
+This was scoped out deliberately: the Redis-Streams implementation already provides an atomic outbox, at-least-once delivery, and dead-lettering, so the broker swap is a scale-out refinement rather than a correctness fix. References: [microservices.io — Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html), [Kai Waehner — Error Handling via DLQ in Kafka](https://www.kai-waehner.de/blog/2022/05/30/error-handling-via-dead-letter-queue-in-apache-kafka/).

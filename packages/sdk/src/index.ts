@@ -32,6 +32,8 @@ export enum PurchaseResult {
   INVALID_REQUEST = 'INVALID_REQUEST',
   UNAUTHENTICATED = 'UNAUTHENTICATED',
   RATE_LIMITED = 'RATE_LIMITED',
+  /** Shed at the door by the in-flight concurrency cap (load shedding). */
+  BUSY = 'BUSY',
   SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
 }
 
