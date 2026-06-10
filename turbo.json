@@ -26,14 +26,14 @@
     "test": {
       "dependsOn": ["^build"],
       "inputs": ["src/**", "test/**", "package.json", "vitest.config.ts"],
-      "outputs": [],
-      "env": ["REDIS_URL", "DATABASE_URL", "NODE_ENV"]
+      "env": ["REDIS_URL", "DATABASE_URL", "NODE_ENV"],
+      "cache": false
     },
     "test:coverage": {
       "dependsOn": ["^build"],
       "inputs": ["src/**", "test/**", "package.json", "vitest.config.ts"],
-      "outputs": ["coverage/**"],
-      "env": ["REDIS_URL", "DATABASE_URL", "NODE_ENV"]
+      "env": ["REDIS_URL", "DATABASE_URL", "NODE_ENV"],
+      "cache": false
     }
   }
 }
