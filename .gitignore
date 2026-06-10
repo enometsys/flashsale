@@ -7,6 +7,5 @@ coverage/
 .env.local
 .DS_Store
 .vite/
-.turbo/
 apps/web/dist/
 .playwright-mcp/
