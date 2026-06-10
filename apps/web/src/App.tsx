@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSaleStatus } from './hooks/useSaleStatus.js';
+import { useSaleStatus } from './hooks/use-sale-status.js';
 import { formatCountdown } from './countdown.js';
 import {
   attemptPurchase,

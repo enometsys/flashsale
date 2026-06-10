@@ -6,8 +6,8 @@ import {
   type SessionVerifyRequest,
 } from '@flashsale/contracts';
 import type { RateLimitConfig } from '../env.js';
-import type { SaleService } from '../services/saleService.js';
-import type { AuthService } from '../services/authService.js';
+import type { SaleService } from '../services/sale-service.js';
+import type { AuthService } from '../services/auth-service.js';
 
 /** Constant-time string compare that doesn't leak length via early return. */
 function safeEqual(a: string, b: string): boolean {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PurchaseResult } from '@flashsale/contracts';
-import { mapLuaCode, PurchaseLuaCode } from '../../src/purchaseMapping.js';
-import { deriveLifecycle } from '../../src/services/saleService.js';
+import { mapLuaCode, PurchaseLuaCode } from '../../src/purchase-mapping.js';
+import { deriveLifecycle } from '../../src/services/sale-service.js';
 
 describe('deriveLifecycle', () => {
   const start = 1_000;

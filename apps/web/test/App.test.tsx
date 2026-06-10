@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-vi.mock('../src/hooks/useSaleStatus.js', () => ({ useSaleStatus: vi.fn() }));
+vi.mock('../src/hooks/use-sale-status.js', () => ({ useSaleStatus: vi.fn() }));
 vi.mock('../src/api.js', () => ({
   requestCode: vi.fn(),
   verifyCode: vi.fn(),
@@ -11,7 +11,7 @@ vi.mock('../src/api.js', () => ({
 }));
 
 import { App } from '../src/App.js';
-import { useSaleStatus } from '../src/hooks/useSaleStatus.js';
+import { useSaleStatus } from '../src/hooks/use-sale-status.js';
 import { attemptPurchase, requestCode, verifyCode, fetchSecured } from '../src/api.js';
 import type { SaleStatus } from '../src/api.js';
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SaleService, SaleNotSeededError } from '../../src/services/saleService.js';
+import { SaleService, SaleNotSeededError } from '../../src/services/sale-service.js';
 import { saleKeys } from '../../src/keys.js';
 import type { PurchaseRedis } from '../../src/redis.js';
 

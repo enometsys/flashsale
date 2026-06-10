@@ -1,6 +1,6 @@
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
-import { registerLoadShedding } from '../../src/plugins/loadShed.js';
+import { registerLoadShedding } from '../../src/plugins/load-shed.js';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
