@@ -111,7 +111,8 @@ Returns the current sale lifecycle and advisory stock.
 ## `POST /api/sale/purchase`
 
 Attempt to purchase one unit. Requires a session cookie; the `userId` is taken from
-it. No request body. Idempotent per user.
+it. No request body. Idempotent per user. Rate-limited per IP to 10 requests / 10
+seconds when rate limiting is enabled (on top of the global limit).
 
 **Response** — the HTTP status and `status` field are derived from the Lua return code:
 
