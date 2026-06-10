@@ -1,0 +1,35 @@
+{
+  "name": "flash-sale-system",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "High-throughput flash sale platform (Fastify + Redis + Postgres + Redis Streams)",
+  "packageManager": "npm@11.12.1",
+  "workspaces": [
+    "apps/*",
+    "services/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "infra:up": "docker compose up -d redis postgres",
+    "infra:down": "docker compose down",
+    "seed": "npm run -w @flashsale/server seed",
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "test:unit": "npm run -w @flashsale/server test:unit",
+    "test:integration": "npm run -w @flashsale/server test:integration",
+    "stress": "npm run -w @flashsale/server stress",
+    "stress:k6": "docker compose --profile stress run --rm k6 run /scripts/flash-sale.js",
+    "up": "docker compose up -d --build",
+    "down": "docker compose down -v",
+    "logs": "docker compose logs -f"
+  },
+  "devDependencies": {
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

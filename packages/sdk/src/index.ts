@@ -1,0 +1,94 @@
+/**
+ * Shared contract used by the server, consumer, frontend, and tests.
+ * Keeping these definitions in one package prevents the API shape, the Lua
+ * return codes, and the UI states from drifting apart.
+ */
+
+/** Lifecycle of the sale, derived from the current time vs the configured window. */
+export type SaleLifecycle = 'upcoming' | 'active' | 'ended';
+
+/**
+ * Integer codes returned by the atomic `purchase.lua` script. These are the raw
+ * Redis return values; the server translates them into {@link PurchaseResult}.
+ */
+export const PurchaseLuaCode = {
+  SUCCESS: 0,
+  ALREADY_PURCHASED: 1,
+  SOLD_OUT: -1,
+  SALE_ENDED: -2,
+  SALE_NOT_STARTED: -3,
+} as const;
+
+export type PurchaseLuaCode = (typeof PurchaseLuaCode)[keyof typeof PurchaseLuaCode];
+
+/** Outcome strings surfaced to API clients (stable, UI-facing). */
+export enum PurchaseResult {
+  PURCHASED = 'PURCHASED',
+  ALREADY_PURCHASED = 'ALREADY_PURCHASED',
+  SOLD_OUT = 'SOLD_OUT',
+  SALE_ENDED = 'SALE_ENDED',
+  SALE_NOT_STARTED = 'SALE_NOT_STARTED',
+  INVALID_REQUEST = 'INVALID_REQUEST',
+  SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
+}
+
+export interface PurchaseOutcome {
+  result: PurchaseResult;
+  /** HTTP status the server should respond with for this outcome. */
+  httpStatus: number;
+}
+
+/**
+ * Map a raw Lua return code to the client-facing result + HTTP status.
+ *
+ * `ALREADY_PURCHASED` is intentionally a 2xx: from the user's perspective they
+ * already hold the item, so a retried request is a safe, idempotent success.
+ * `SOLD_OUT` is 409 Conflict (the resource state prevents the action).
+ */
+export function mapLuaCode(code: number): PurchaseOutcome {
+  switch (code) {
+    case PurchaseLuaCode.SUCCESS:
+      return { result: PurchaseResult.PURCHASED, httpStatus: 200 };
+    case PurchaseLuaCode.ALREADY_PURCHASED:
+      return { result: PurchaseResult.ALREADY_PURCHASED, httpStatus: 200 };
+    case PurchaseLuaCode.SOLD_OUT:
+      return { result: PurchaseResult.SOLD_OUT, httpStatus: 409 };
+    case PurchaseLuaCode.SALE_ENDED:
+      return { result: PurchaseResult.SALE_ENDED, httpStatus: 403 };
+    case PurchaseLuaCode.SALE_NOT_STARTED:
+      return { result: PurchaseResult.SALE_NOT_STARTED, httpStatus: 403 };
+    default:
+      // Unknown code — treat as a server-side problem rather than silently
+      // reporting success.
+      return { result: PurchaseResult.SERVICE_UNAVAILABLE, httpStatus: 503 };
+  }
+}
+
+// ---- API DTOs ----
+
+export interface SaleStatusResponse {
+  saleId: string;
+  productId: string;
+  status: SaleLifecycle;
+  startTime: string; // ISO-8601
+  endTime: string; // ISO-8601
+  /** Advisory/display-only remaining stock. The Lua script is the sole authority. */
+  remaining: number;
+  totalStock: number;
+  /** Server clock, so the client can run a trustworthy countdown. */
+  serverTime: string; // ISO-8601
+}
+
+export interface PurchaseRequest {
+  userId: string;
+}
+
+export interface PurchaseResponse {
+  status: PurchaseResult;
+  userId: string;
+}
+
+export interface SecuredResponse {
+  userId: string;
+  secured: boolean;
+}

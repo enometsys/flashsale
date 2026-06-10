@@ -1,0 +1,105 @@
+# Full "everything live" topology: Nginx load balancer → 3 stateless Fastify
+# workers → Redis (atomic Lua) → Redis Streams → 2 persistence consumers →
+# Postgres. Redis and Postgres ports are published so host-run seed/tests/stress
+# can target the same instances.
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: flashsale
+      POSTGRES_PASSWORD: flashsale
+      POSTGRES_DB: flashsale
+    ports:
+      - '5432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U flashsale']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # One-shot: seed the sale into Redis on bring-up, then exit.
+  seed:
+    build:
+      context: .
+      dockerfile: services/server/Dockerfile
+    command: ['npm', 'run', '-w', '@flashsale/server', 'seed']
+    environment:
+      REDIS_URL: redis://redis:6379
+      SALE_ID: ss-2026
+      PRODUCT_ID: p1
+      TOTAL_STOCK: '1000'
+      SALE_DURATION_MS: '3600000'
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: 'no'
+
+  server:
+    build:
+      context: .
+      dockerfile: services/server/Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379
+      SALE_ID: ss-2026
+      ADMIN_RESET_ENABLED: 'true'
+      PORT: '3000'
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      replicas: 3
+
+  consumer:
+    build:
+      context: .
+      dockerfile: services/consumer/Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://flashsale:flashsale@postgres:5432/flashsale
+      SALE_ID: ss-2026
+      CONSUMER_GROUP: order-writers
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    depends_on:
+      - server
+
+  nginx:
+    image: nginx:alpine
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - '8080:8080'
+    depends_on:
+      - server
+      - web
+
+  # Stress profile: `docker compose --profile stress run --rm k6 run /scripts/flash-sale.js`
+  k6:
+    image: grafana/k6:latest
+    profiles: ['stress']
+    volumes:
+      - ./tools/load-test:/scripts:ro
+    environment:
+      BASE_URL: http://nginx:8080
+    depends_on:
+      - nginx

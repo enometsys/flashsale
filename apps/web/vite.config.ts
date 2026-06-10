@@ -1,0 +1,22 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+// In local dev the SPA is served by Vite (5173) and proxies /api to the server
+// (3000). In Docker the SPA is served behind Nginx, which routes /api to the
+// API workers, so the same relative /api calls work without a proxy.
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: process.env.API_PROXY_TARGET ?? 'http://localhost:3000',
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    port: 5173,
+    host: true,
+  },
+});
