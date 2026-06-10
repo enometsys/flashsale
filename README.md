@@ -119,7 +119,7 @@ packages/
 infra/
   nginx/       # load-balancer config
 test/
-  load-test/   # k6 load script (system-level load/stress)
+  load/        # k6 load script (system-level load/stress)
 docs/          # architecture.md, api-spec.md
 docker-compose.yml  # full-stack orchestration
 turbo.json     # build/dev/test task pipeline
