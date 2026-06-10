@@ -1,6 +1,10 @@
-import '@testing-library/jest-dom/vitest';
-import { afterEach, vi } from 'vitest';
+import * as matchers from '@testing-library/jest-dom/matchers';
+import { afterEach, expect, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
+
+// Register jest-dom matchers explicitly (rather than the auto-registering
+// `/vitest` entry, which imports `vitest` internally and trips hoisted resolution).
+expect.extend(matchers);
 
 // jsdom/Node don't reliably provide a working localStorage here, so inject a
 // minimal in-memory one.
