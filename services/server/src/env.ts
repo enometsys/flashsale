@@ -1,6 +1,8 @@
 /** Centralised environment parsing for the server and seed script. */
 
 const DEV_SESSION_SECRET = 'dev-insecure-session-secret-change-me-0123456789';
+/** HS256 keys must be at least the hash size (32 bytes) to resist brute force. */
+const MIN_SESSION_SECRET_BYTES = 32;
 
 export interface RateLimitConfig {
   max: number;
@@ -20,14 +22,26 @@ export interface ServerEnv {
   sessionSecret: string;
   /** Allowed CORS origins; `*` reflects any origin (dev only). */
   corsOrigins: string[];
-  /** Trust `X-Forwarded-For` from the proxy so rate limiting keys on the real IP. */
-  trustProxy: boolean;
+  /**
+   * How many proxy hops to trust when deriving the client IP for rate limiting.
+   * A *number* (hop count) is spoof-safe: with a single edge proxy (nginx),
+   * `1` makes Fastify ignore any client-supplied `X-Forwarded-For` and key on
+   * the real connecting IP. `true` (trust the whole chain) is spoofable and
+   * should not be used behind an internet-facing proxy.
+   */
+  trustProxy: boolean | number;
   /** Mark session cookies `Secure` (only when actually served over HTTPS). */
   secureCookies: boolean;
   /** Per-IP rate limit, or `false` to disable (e.g. single-source load tests). */
   rateLimit: RateLimitConfig | false;
   /** Max concurrent in-flight requests per worker before shedding `503 BUSY` (0 disables). */
   maxInflight: number;
+  /**
+   * Return verification codes to the client instead of delivering them out of
+   * band — a mock stand-in for email/SMS. Defaults on outside production; with a
+   * real provider wired this MUST be false so codes stay secret.
+   */
+  authRevealCodes: boolean;
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -35,11 +49,45 @@ function bool(value: string | undefined, fallback: boolean): boolean {
   return value.toLowerCase() === 'true';
 }
 
+/**
+ * Parse the proxy-trust setting. A numeric hop count is spoof-safe and is the
+ * default (`1` = one edge proxy). `true`/`false` are accepted for explicit
+ * opt-in/out, but `true` is spoofable and warned against in the docs.
+ */
+function parseTrustProxy(value: string | undefined): boolean | number {
+  if (value === undefined) return 1;
+  const lower = value.trim().toLowerCase();
+  if (lower === 'true') return true;
+  if (lower === 'false') return false;
+  const hops = Number(value);
+  return Number.isInteger(hops) && hops >= 0 ? hops : 1;
+}
+
 export function loadServerEnv(env: NodeJS.ProcessEnv = process.env): ServerEnv {
+  const isProd = env.NODE_ENV === 'production';
   const rateMax = Number(env.RATE_LIMIT_MAX ?? 60);
   const sessionSecret = env.SESSION_SECRET ?? DEV_SESSION_SECRET;
-  if (sessionSecret === DEV_SESSION_SECRET && env.NODE_ENV === 'production') {
-    throw new Error('SESSION_SECRET must be set in production');
+  if (isProd) {
+    if (sessionSecret === DEV_SESSION_SECRET) {
+      throw new Error('SESSION_SECRET must be set in production');
+    }
+    if (Buffer.byteLength(sessionSecret, 'utf8') < MIN_SESSION_SECRET_BYTES) {
+      throw new Error(
+        `SESSION_SECRET must be at least ${MIN_SESSION_SECRET_BYTES} bytes in production ` +
+          '(generate one with `openssl rand -base64 32`)',
+      );
+    }
+  }
+
+  const corsOrigins = (env.CORS_ORIGIN ?? 'http://localhost:5173,http://localhost:8080')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  if (isProd && (corsOrigins.length === 0 || corsOrigins.includes('*'))) {
+    throw new Error(
+      'CORS_ORIGIN must be an explicit allowlist (no "*") in production, ' +
+        'because credentials are enabled',
+    );
   }
 
   return {
@@ -50,14 +98,14 @@ export function loadServerEnv(env: NodeJS.ProcessEnv = process.env): ServerEnv {
     adminResetEnabled: bool(env.ADMIN_RESET_ENABLED, false),
     adminToken: env.ADMIN_TOKEN ?? '',
     sessionSecret,
-    corsOrigins: (env.CORS_ORIGIN ?? 'http://localhost:5173,http://localhost:8080')
-      .split(',')
-      .map((o) => o.trim())
-      .filter(Boolean),
-    trustProxy: bool(env.TRUST_PROXY, true),
+    corsOrigins,
+    trustProxy: parseTrustProxy(env.TRUST_PROXY),
     secureCookies: bool(env.SECURE_COOKIES, false),
+    // Mock code delivery: on by default outside production (no email provider).
+    authRevealCodes: bool(env.AUTH_REVEAL_CODES, !isProd),
     // max <= 0 disables rate limiting.
-    rateLimit: rateMax > 0 ? { max: rateMax, timeWindow: env.RATE_LIMIT_WINDOW ?? '1 minute' } : false,
+    rateLimit:
+      rateMax > 0 ? { max: rateMax, timeWindow: env.RATE_LIMIT_WINDOW ?? '1 minute' } : false,
     // 0 disables load shedding (default off; set per-worker capacity in prod).
     maxInflight: Number(env.MAX_INFLIGHT ?? 0),
   };

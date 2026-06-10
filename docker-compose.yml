@@ -90,11 +90,17 @@ services:
       ADMIN_RESET_ENABLED: ${ADMIN_RESET_ENABLED:-false}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+      # Mock verification-code delivery: the demo has no email provider, so codes
+      # are returned to the client. With a real provider this MUST be false so the
+      # code travels out of band (the actual anti-abuse property).
+      AUTH_REVEAL_CODES: ${AUTH_REVEAL_CODES:-true}
       # Per-IP rate limit (0 disables — used by the single-source load test).
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-60}
       # In-flight concurrency cap per worker; excess sheds 503 BUSY (0 disables).
       MAX_INFLIGHT: ${MAX_INFLIGHT:-200}
-      TRUST_PROXY: 'true'
+      # Trust exactly one proxy hop (the nginx edge). A hop COUNT is spoof-safe;
+      # `true` would let a client forge X-Forwarded-For to dodge rate limiting.
+      TRUST_PROXY: '1'
     depends_on:
       redis:
         condition: service_healthy

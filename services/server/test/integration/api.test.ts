@@ -43,10 +43,10 @@ describe('sale API (integration)', () => {
   });
 
   it('returns 409 SOLD_OUT once stock is exhausted', async () => {
-    for (const userId of ['a', 'b', 'c']) {
+    for (const userId of ['ann', 'bob', 'cat']) {
       await rig.purchase(userId);
     }
-    const res = await rig.purchase('d');
+    const res = await rig.purchase('dan');
     expect(res.statusCode).toBe(409);
     expect(res.json().status).toBe('SOLD_OUT');
   });
@@ -62,24 +62,70 @@ describe('sale API (integration)', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('rejects an invalid identifier at the session endpoint', async () => {
-    const missing = await rig.app.inject({ method: 'POST', url: '/api/session', payload: {} });
+  it('rejects an invalid identifier at the session-request endpoint', async () => {
+    const missing = await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/request',
+      payload: {},
+    });
     expect(missing.statusCode).toBe(400);
     expect(missing.json().status).toBe('INVALID_REQUEST');
 
     const blank = await rig.app.inject({
       method: 'POST',
-      url: '/api/session',
-      payload: { userId: '   ' },
+      url: '/api/session/request',
+      payload: { identifier: '   ' },
     });
     expect(blank.statusCode).toBe(400);
 
     const tooLong = await rig.app.inject({
       method: 'POST',
-      url: '/api/session',
-      payload: { userId: 'x'.repeat(321) },
+      url: '/api/session/request',
+      payload: { identifier: 'x'.repeat(321) },
     });
     expect(tooLong.statusCode).toBe(400);
+  });
+
+  it('does not issue a session for an unverified identifier', async () => {
+    // Request a code but verify with the wrong one — no cookie should be set.
+    await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/request',
+      payload: { identifier: 'mallory' },
+    });
+    const bad = await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/verify',
+      payload: { identifier: 'mallory', code: '000000' },
+    });
+    expect(bad.statusCode).toBe(401);
+    expect(bad.cookies.find((c) => c.name === 'session')).toBeUndefined();
+  });
+
+  it('caps verification attempts to thwart code brute force', async () => {
+    await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/request',
+      payload: { identifier: 'brute' },
+    });
+    // Burn through the attempt cap with wrong codes.
+    for (let i = 0; i < 5; i++) {
+      const res = await rig.app.inject({
+        method: 'POST',
+        url: '/api/session/verify',
+        payload: { identifier: 'brute', code: String(i).padStart(6, '0') },
+      });
+      expect(res.statusCode).toBe(401);
+    }
+    // Even the *correct* code is now rejected until a new code is requested.
+    const code = await rig.redis.get('auth:verify:code:brute');
+    expect(code).toBeTruthy();
+    const blocked = await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/verify',
+      payload: { identifier: 'brute', code: code as string },
+    });
+    expect(blocked.statusCode).toBe(401);
   });
 
   it('secured endpoint reflects purchase state', async () => {

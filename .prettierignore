@@ -1,0 +1,9 @@
+**/dist/**
+**/build/**
+**/coverage/**
+**/node_modules/**
+**/.turbo/**
+package-lock.json
+*.lua
+# The original take-home brief — kept verbatim.
+docs/requirements.md

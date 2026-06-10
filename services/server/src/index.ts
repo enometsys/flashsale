@@ -17,6 +17,7 @@ async function main(): Promise<void> {
     rateLimit: env.rateLimit,
     maxInflight: env.maxInflight,
     secureCookies: env.secureCookies,
+    authRevealCodes: env.authRevealCodes,
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
   });
 

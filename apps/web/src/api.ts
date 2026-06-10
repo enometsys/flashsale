@@ -1,46 +1,18 @@
-// Client-facing API contract. Mirrors @flashsale/sdk; kept local so the SPA
-// has no build-time coupling to the server package.
+// Client-facing API layer. The contract types come straight from @flashsale/sdk
+// so the SPA can never drift from the server: a new PurchaseResult, a renamed
+// field, etc. surfaces as a compile error here. Only the enum is pulled in at
+// runtime (to derive the validation set); everything else is type-only.
+import { PurchaseResult as PurchaseResultEnum } from '@flashsale/sdk';
+import type { SaleStatusResponse, SecuredResponse, SaleLifecycle } from '@flashsale/sdk';
 
-export type SaleLifecycle = 'upcoming' | 'active' | 'ended';
+export type { SaleLifecycle, SecuredResponse };
+/** The status payload, named for the SPA. */
+export type SaleStatus = SaleStatusResponse;
+/** String-literal union of the SDK's PurchaseResult values (stays in sync with it). */
+export type PurchaseResult = `${PurchaseResultEnum}`;
 
-export type PurchaseResult =
-  | 'PURCHASED'
-  | 'ALREADY_PURCHASED'
-  | 'SOLD_OUT'
-  | 'SALE_ENDED'
-  | 'SALE_NOT_STARTED'
-  | 'INVALID_REQUEST'
-  | 'UNAUTHENTICATED'
-  | 'RATE_LIMITED'
-  | 'SERVICE_UNAVAILABLE';
-
-const PURCHASE_RESULTS = new Set<PurchaseResult>([
-  'PURCHASED',
-  'ALREADY_PURCHASED',
-  'SOLD_OUT',
-  'SALE_ENDED',
-  'SALE_NOT_STARTED',
-  'INVALID_REQUEST',
-  'UNAUTHENTICATED',
-  'RATE_LIMITED',
-  'SERVICE_UNAVAILABLE',
-]);
-
-export interface SaleStatus {
-  saleId: string;
-  productId: string;
-  status: SaleLifecycle;
-  startTime: string;
-  endTime: string;
-  remaining: number;
-  totalStock: number;
-  serverTime: string;
-}
-
-export interface SecuredResponse {
-  userId: string;
-  secured: boolean;
-}
+// Runtime allow-list derived from the enum, so a new code can't be forgotten.
+const PURCHASE_RESULTS = new Set<string>(Object.values(PurchaseResultEnum));
 
 export async function fetchStatus(signal?: AbortSignal): Promise<SaleStatus> {
   const res = await fetch('/api/sale/status', { signal });
@@ -48,15 +20,53 @@ export async function fetchStatus(signal?: AbortSignal): Promise<SaleStatus> {
   return res.json() as Promise<SaleStatus>;
 }
 
-/** Identify: bind this browser to `userId` via a signed, HTTP-only session cookie. */
-export async function createSession(userId: string, signal?: AbortSignal): Promise<void> {
-  const res = await fetch('/api/session', {
+/**
+ * Step 1 of identity: ask the server to issue a verification code for an
+ * identifier. In dev/demo the server returns the code directly (mock delivery);
+ * in production it would be emailed and `code` is absent.
+ */
+export async function requestCode(
+  identifier: string,
+  signal?: AbortSignal,
+): Promise<{ code?: string }> {
+  const res = await fetch('/api/session/request', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ userId }),
+    body: JSON.stringify({ identifier }),
     signal,
   });
-  if (!res.ok) throw new Error('could not start session');
+  if (!res.ok) throw new Error('could not request a code');
+  const data = (await res.json().catch(() => ({}))) as { code?: string };
+  return { code: data.code };
+}
+
+/**
+ * Step 2 of identity: submit the code. On success the server sets the session
+ * cookie and we resolve `true`; a wrong/expired code resolves `false`.
+ */
+export async function verifyCode(
+  identifier: string,
+  code: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const res = await fetch('/api/session/verify', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ identifier, code }),
+    signal,
+  });
+  return res.ok;
+}
+
+/**
+ * Read the current session's secured state. Returns `null` when there is no
+ * valid session (401), so the caller can fall back to the verification flow.
+ */
+export async function fetchSecured(signal?: AbortSignal): Promise<SecuredResponse | null> {
+  const res = await fetch('/api/sale/secured', { signal });
+  if (res.status === 401) return null;
+  if (!res.ok) throw new Error('secured check failed');
+  return res.json() as Promise<SecuredResponse>;
 }
 
 /**
@@ -67,15 +77,8 @@ export async function createSession(userId: string, signal?: AbortSignal): Promi
 export async function attemptPurchase(): Promise<PurchaseResult> {
   const res = await fetch('/api/sale/purchase', { method: 'POST' });
   const data = (await res.json().catch(() => null)) as { status?: string } | null;
-  if (data && typeof data.status === 'string' && PURCHASE_RESULTS.has(data.status as PurchaseResult)) {
+  if (data && typeof data.status === 'string' && PURCHASE_RESULTS.has(data.status)) {
     return data.status as PurchaseResult;
   }
   return 'SERVICE_UNAVAILABLE';
-}
-
-export async function checkSecured(signal?: AbortSignal): Promise<boolean> {
-  const res = await fetch('/api/sale/secured', { signal });
-  if (!res.ok) throw new Error('secured check failed');
-  const data = (await res.json()) as SecuredResponse;
-  return data.secured;
 }

@@ -14,6 +14,7 @@ import { PurchaseResult } from '@flashsale/sdk';
 import type { PurchaseRedis } from './redis.js';
 import type { RateLimitConfig } from './env.js';
 import { SaleService, SaleNotSeededError } from './services/saleService.js';
+import { AuthService } from './services/authService.js';
 import { registerSaleRoutes } from './routes/sale.js';
 import { registerLoadShedding } from './plugins/loadShed.js';
 
@@ -39,24 +40,37 @@ export interface BuildAppOptions {
   sessionSecret: string;
   /** CORS allowlist; omit (or include '*') to reflect any origin (dev/tests). */
   corsOrigins?: string[];
-  trustProxy?: boolean;
+  /**
+   * Proxy hops to trust for client-IP derivation. Prefer a hop *count* (e.g. `1`
+   * for a single edge proxy) — it is spoof-safe, unlike `true`.
+   */
+  trustProxy?: boolean | number;
   /** Per-IP rate limit, or `false`/omit to disable. */
   rateLimit?: RateLimitConfig | false;
   /** Max concurrent in-flight requests per worker before shedding (`<=0`/omit disables). */
   maxInflight?: number;
   /** Marks cookies `Secure` (production behind HTTPS). */
   secureCookies?: boolean;
+  /** Reveal verification codes to the client (mock delivery; dev/tests only). */
+  authRevealCodes?: boolean;
   logger?: FastifyServerOptions['logger'];
 }
 
 export function buildApp(opts: BuildAppOptions): FastifyInstance {
   const app = Fastify({
     logger: opts.logger ?? false,
-    // Behind nginx; trust the proxy so the client IP (not nginx's) is used for
-    // rate limiting and logging.
+    // Behind nginx, trust a fixed number of proxy hops so the *real* client IP
+    // (not nginx's, and not a client-spoofed `X-Forwarded-For`) is used for rate
+    // limiting and logging. A hop count is spoof-safe; `true` is not.
     trustProxy: opts.trustProxy ?? false,
+    // On shutdown, let in-flight requests finish but close *idle* keep-alive
+    // connections immediately, so a rolling deploy drains cleanly instead of
+    // hanging on idle sockets (or 503-ing a request whose purchase already
+    // committed in Redis).
+    forceCloseConnections: 'idle',
   });
   const service = new SaleService(opts.redis, opts.saleId);
+  const auth = new AuthService(opts.redis, opts.authRevealCodes ?? false, app.log);
 
   // Load shedding first, so an over-capacity worker rejects with 503 BUSY before
   // spending any work on auth, rate-limit lookups, or the Redis hot path.
@@ -122,12 +136,20 @@ export function buildApp(opts: BuildAppOptions): FastifyInstance {
     }
   });
 
-  registerSaleRoutes(app, {
-    service,
-    adminResetEnabled: opts.adminResetEnabled,
-    adminToken: opts.adminToken ?? '',
-    rateLimit: opts.rateLimit || undefined,
-    secureCookies: opts.secureCookies ?? false,
+  // Register the sale routes inside a child plugin so they load *after* the
+  // rate-limit plugin above. @fastify/rate-limit attaches per-route limits via an
+  // `onRoute` hook, which only fires for routes registered after it finishes
+  // loading; routes added synchronously to the root would silently miss it (the
+  // global limit and the per-route caps would never apply).
+  app.register(async (instance) => {
+    registerSaleRoutes(instance, {
+      service,
+      auth,
+      adminResetEnabled: opts.adminResetEnabled,
+      adminToken: opts.adminToken ?? '',
+      rateLimit: opts.rateLimit || undefined,
+      secureCookies: opts.secureCookies ?? false,
+    });
   });
 
   return app;

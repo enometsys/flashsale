@@ -71,7 +71,10 @@ describe('processEntries (real Redis stream)', () => {
 
     // Valid entry persisted...
     expect(store.insertOrder).toHaveBeenCalledTimes(1);
-    expect(store.insertOrder.mock.calls[0][0]).toMatchObject({ userId: 'alice', reservationId: 'r1' });
+    expect(store.insertOrder.mock.calls[0][0]).toMatchObject({
+      userId: 'alice',
+      reservationId: 'r1',
+    });
     // ...malformed entry dead-lettered...
     expect(await redis.xlen(DLQ)).toBe(1);
     // ...and nothing left pending (both acked).

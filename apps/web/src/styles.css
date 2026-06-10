@@ -55,10 +55,23 @@ header h1 {
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
-.badge-active { background: rgba(34, 197, 94, 0.15); color: var(--good); }
-.badge-upcoming { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
-.badge-ended { background: rgba(239, 68, 68, 0.15); color: var(--bad); }
-.badge-loading, .badge-offline { background: rgba(139, 145, 163, 0.15); color: var(--muted); }
+.badge-active {
+  background: rgba(34, 197, 94, 0.15);
+  color: var(--good);
+}
+.badge-upcoming {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--warn);
+}
+.badge-ended {
+  background: rgba(239, 68, 68, 0.15);
+  color: var(--bad);
+}
+.badge-loading,
+.badge-offline {
+  background: rgba(139, 145, 163, 0.15);
+  color: var(--muted);
+}
 
 .stats {
   display: flex;
@@ -110,11 +123,17 @@ header h1 {
   animation: skeleton-shimmer 1.2s ease-in-out infinite;
 }
 @keyframes skeleton-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .skeleton { animation: none; }
+  .skeleton {
+    animation: none;
+  }
 }
 
 .buy {
@@ -155,10 +174,31 @@ header h1 {
   font-size: 1.05rem;
   font-weight: 700;
   cursor: pointer;
-  transition: transform 0.08s ease, opacity 0.2s ease;
+  transition:
+    transform 0.08s ease,
+    opacity 0.2s ease;
 }
-.buy-btn:hover:not(:disabled) { transform: translateY(-1px); }
-.buy-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.buy-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.buy-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.link-btn {
+  margin-top: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.link-btn:hover {
+  opacity: 0.8;
+}
 
 .feedback {
   margin-top: 18px;
@@ -167,6 +207,15 @@ header h1 {
   font-weight: 600;
   font-size: 0.95rem;
 }
-.feedback-good { background: rgba(34, 197, 94, 0.12); color: var(--good); }
-.feedback-bad { background: rgba(239, 68, 68, 0.12); color: var(--bad); }
-.feedback-warn { background: rgba(245, 158, 11, 0.12); color: var(--warn); }
+.feedback-good {
+  background: rgba(34, 197, 94, 0.12);
+  color: var(--good);
+}
+.feedback-bad {
+  background: rgba(239, 68, 68, 0.12);
+  color: var(--bad);
+}
+.feedback-warn {
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--warn);
+}

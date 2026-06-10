@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "start": "node --import tsx src/index.ts",
     "seed": "node --import tsx src/seed.ts",
     "test": "vitest run",

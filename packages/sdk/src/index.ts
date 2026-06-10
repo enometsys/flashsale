@@ -99,12 +99,34 @@ export function saleKeys(saleId: string): SaleKeys {
 
 // ---- API DTOs ----
 
-/** Body of `POST /api/session` — the self-asserted identifier the user claims. */
-export interface SessionRequest {
-  userId: string;
+/**
+ * Body of `POST /api/session/request` — the identifier (username/email) the user
+ * wants to claim. The server issues a short-lived verification code rather than
+ * trusting the claim outright, so a single actor can't mint unlimited identities.
+ */
+export interface SessionStartRequest {
+  identifier: string;
 }
 
-export interface SessionResponse {
+/**
+ * Response to `POST /api/session/request`. `code` is ONLY present when the server
+ * is configured to reveal codes (a mock stand-in for out-of-band email/SMS
+ * delivery, used in dev/demo); it is never returned when real delivery is wired.
+ */
+export interface SessionStartResponse {
+  identifier: string;
+  /** Mock-delivery convenience; absent in production. */
+  code?: string;
+}
+
+/** Body of `POST /api/session/verify` — the identifier plus the code received. */
+export interface SessionVerifyRequest {
+  identifier: string;
+  code: string;
+}
+
+/** Response to a successful `POST /api/session/verify`; the session cookie is set. */
+export interface SessionVerifyResponse {
   userId: string;
 }
 

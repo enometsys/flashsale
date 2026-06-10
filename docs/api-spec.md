@@ -2,31 +2,68 @@
 
 Base path: `/api`. JSON request and response bodies. Request validation is enforced by Fastify JSON schemas.
 
-**Identity & auth.** A user identifies via `POST /api/session`, which sets a signed,
-HTTP-only **session cookie**. `POST /api/sale/purchase` and `GET /api/sale/secured`
-derive the `userId` from that cookie — it is never read from the request body or
+**Identity & auth.** Identity is established by a two-step **verification** flow:
+`POST /api/session/request` issues a short-lived code for an identifier, and
+`POST /api/session/verify` exchanges that code for a signed, HTTP-only **session
+cookie**. Issuing a session only after a verified challenge (rather than trusting a
+raw claim) means a single actor can't cheaply mint unlimited identities to drain
+stock; per-IP rate limiting on `request` bounds churn further, and a per-code
+attempt cap blocks brute force. `POST /api/sale/purchase` and `GET /api/sale/secured`
+derive the `userId` from the cookie — it is never read from the request body or
 query — and return `401 UNAUTHENTICATED` without a valid session. Security headers
 are set by Helmet; CORS is restricted to an allowlist; per-IP **rate limiting**
 (nginx + Fastify) returns `429 RATE_LIMITED` when exceeded. Under extreme load a
 worker may also **shed** a request at the door with `503 BUSY` (in-flight
 concurrency cap) before it reaches the hot path; `/health` is never shed.
 
+> **Mock delivery.** With no email/SMS provider wired, the server returns the code
+> in the `POST /api/session/request` response when `AUTH_REVEAL_CODES=true` (the
+> default outside production, and enabled for the Docker demo). In production with
+> real out-of-band delivery this is set to `false` and the code never returns to
+> the client — that is what makes identity ownership meaningful.
+
 All responses include `Content-Type: application/json`.
 
 ---
 
-## `POST /api/session`
+## `POST /api/session/request`
 
-Identify and receive a session cookie. The body is the only place a client asserts
-its identifier; thereafter identity comes from the cookie.
+Step 1 of identity. Issues a verification code for `identifier` and "delivers" it
+(mock delivery returns it in the response — see above). Overwrites any outstanding
+code and resets the attempt counter. Rate-limited per IP (5/min when enabled).
 
 **Request body**
 
 ```json
-{ "userId": "alice@example.com" }
+{ "identifier": "alice@example.com" }
 ```
 
-`userId` must be 1–320 chars with at least one non-whitespace character.
+`identifier` must be 3–320 chars matching a username/email shape
+(`^[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?$`).
+
+**Response `200`**
+
+```json
+{ "identifier": "alice@example.com", "code": "123456" }
+```
+
+`code` is present only when `AUTH_REVEAL_CODES=true` (mock delivery); omitted in production.
+
+**Response `400`** — `{ "status": "INVALID_REQUEST" }` for a missing/blank/over-long/invalid identifier.
+
+---
+
+## `POST /api/session/verify`
+
+Step 2 of identity. Exchanges a code for a session cookie. Enforces a 5-attempt cap
+per code (constant-time comparison) and consumes the code on success. Rate-limited
+per IP (20/min when enabled).
+
+**Request body**
+
+```json
+{ "identifier": "alice@example.com", "code": "123456" }
+```
 
 **Response `200`** — sets `Set-Cookie: session=<jwt>; HttpOnly; SameSite=Lax` (plus `Secure` when `SECURE_COOKIES=true`).
 
@@ -34,7 +71,9 @@ its identifier; thereafter identity comes from the cookie.
 { "userId": "alice@example.com" }
 ```
 
-**Response `400`** — `{ "status": "INVALID_REQUEST" }` for a missing/blank/over-long identifier.
+**Response `401`** — `{ "status": "UNAUTHENTICATED" }` for a wrong/expired code or once the attempt cap is hit.
+
+**Response `400`** — `{ "status": "INVALID_REQUEST" }` for a malformed body (code must be 6 digits).
 
 ---
 
@@ -76,17 +115,17 @@ it. No request body. Idempotent per user.
 
 **Response** — the HTTP status and `status` field are derived from the Lua return code:
 
-| Outcome | HTTP | `status` | Lua code |
-|---|---|---|---|
-| Newly secured | `200` | `PURCHASED` | `0` |
-| Idempotent repeat (already won) | `200` | `ALREADY_PURCHASED` | `1` |
-| Stock exhausted | `409` | `SOLD_OUT` | `-1` |
-| Sale has ended | `403` | `SALE_ENDED` | `-2` |
-| Sale not started | `403` | `SALE_NOT_STARTED` | `-3` |
-| No/expired session | `401` | `UNAUTHENTICATED` | — |
-| Rate limit exceeded | `429` | `RATE_LIMITED` | — |
-| Shed by in-flight cap (load shedding) | `503` | `BUSY` | — |
-| Sale not seeded / Redis unavailable | `503` | `SERVICE_UNAVAILABLE` | `-4` / — |
+| Outcome                               | HTTP  | `status`              | Lua code |
+| ------------------------------------- | ----- | --------------------- | -------- |
+| Newly secured                         | `200` | `PURCHASED`           | `0`      |
+| Idempotent repeat (already won)       | `200` | `ALREADY_PURCHASED`   | `1`      |
+| Stock exhausted                       | `409` | `SOLD_OUT`            | `-1`     |
+| Sale has ended                        | `403` | `SALE_ENDED`          | `-2`     |
+| Sale not started                      | `403` | `SALE_NOT_STARTED`    | `-3`     |
+| No/expired session                    | `401` | `UNAUTHENTICATED`     | —        |
+| Rate limit exceeded                   | `429` | `RATE_LIMITED`        | —        |
+| Shed by in-flight cap (load shedding) | `503` | `BUSY`                | —        |
+| Sale not seeded / Redis unavailable   | `503` | `SERVICE_UNAVAILABLE` | `-4` / — |
 
 ```json
 { "status": "PURCHASED", "userId": "alice@example.com" }

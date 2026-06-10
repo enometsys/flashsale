@@ -24,14 +24,13 @@
 -- Returns: 0 SUCCESS | 1 ALREADY_PURCHASED | -1 SOLD_OUT | -2 ENDED |
 --          -3 NOT_STARTED | -4 NOT_SEEDED
 
-local meta = redis.call('HMGET', KEYS[4], 'startMs', 'endMs', 'totalStock', 'productId')
+local meta = redis.call('HMGET', KEYS[4], 'startMs', 'endMs', 'productId')
 if not meta[1] then
   return -4
 end
 local startMs = tonumber(meta[1])
 local endMs = tonumber(meta[2])
-local maxLen = tonumber(meta[3])
-local productId = meta[4]
+local productId = meta[3]
 
 local t = redis.call('TIME')
 local now = (tonumber(t[1]) * 1000) + math.floor(tonumber(t[2]) / 1000)
@@ -56,11 +55,13 @@ end
 
 -- Commit: take the stock, record the buyer, and durably enqueue the order. All
 -- three are in this same atomic block, so the order can never be lost between
--- "stock taken" and "order written". MAXLEN (~ approximate) bounds the stream so
--- it can never grow past the sale's total stock.
+-- "stock taken" and "order written". The stream is NOT trimmed here: it is
+-- already naturally bounded (one entry per successful purchase, i.e. at most
+-- `totalStock` entries), and trimming it inline could evict an entry the
+-- consumer has not yet persisted. Retention is owned by the consumer / ops.
 redis.call('DECR', KEYS[1])
 redis.call('SADD', KEYS[2], ARGV[1])
-redis.call('XADD', KEYS[3], 'MAXLEN', '~', maxLen, '*',
+redis.call('XADD', KEYS[3], '*',
   'user', ARGV[1],
   'rid', ARGV[2],
   'ts', now,

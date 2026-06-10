@@ -12,9 +12,9 @@ indivisible step — no distributed lock, no optimistic-retry loop. Everything
 else (API workers, persistence consumers) is stateless and scales horizontally.
 
 - **Backend:** Node.js + **Fastify** (TypeScript)
-- **Hot-path store:** **Redis** (atomic Lua) — the source of truth for the purchase *decision*
+- **Hot-path store:** **Redis** (atomic Lua) — the source of truth for the purchase _decision_
 - **Queue:** **Redis Streams** (consumer group, at-least-once)
-- **Durable ledger:** **PostgreSQL** — the source of truth for the order *record*
+- **Durable ledger:** **PostgreSQL** — the source of truth for the order _record_
 - **Load balancer:** **Nginx** across multiple stateless workers
 - **Frontend:** **React** + Vite
 
@@ -59,7 +59,7 @@ is in **[docs/architecture.md](docs/architecture.md)**. The API contract is in
 ### The concurrency core ([`services/server/src/lua/purchase.lua`](services/server/src/lua/purchase.lua))
 
 ```lua
-local meta = redis.call('HMGET', metaKey, 'startMs', 'endMs', 'totalStock', 'productId')
+local meta = redis.call('HMGET', metaKey, 'startMs', 'endMs', 'productId')
 if not meta[1] then return -4 end                         -- NOT_SEEDED (fail closed)
 local now = redis_time_ms()                               -- Redis's own clock, no replica skew
 if now < tonumber(meta[1]) then return -3 end             -- NOT_STARTED
@@ -70,28 +70,28 @@ end
 if tonumber(redis.call('GET', stockKey) or '0') <= 0 then return -1 end  -- SOLD_OUT
 redis.call('DECR', stockKey)
 redis.call('SADD', buyers, userId)
-redis.call('XADD', stream, 'MAXLEN', '~', meta[3], '*', 'user', userId, 'rid', reservationId, ...)
+redis.call('XADD', stream, '*', 'user', userId, 'rid', reservationId, ...)  -- durable order
 return 0                                                   -- SUCCESS
 ```
 
 - **No overselling** — the `stock <= 0` guard and the `DECR` are in the same atomic script; two concurrent calls can't both pass.
 - **One item per user** — `SISMEMBER` + `SADD` are atomic; a user firing 100 parallel buys decrements exactly once.
-- **No lost orders** — `XADD` is in the same atomic unit as the decision, closing the crash window between "stock taken" and "order written."
+- **No lost orders** — `XADD` is in the same atomic unit as the decision, closing the crash window between "stock taken" and "order written." The stream is left untrimmed (it is already naturally bounded by `totalStock`); trimming it inline could evict an entry the consumer hasn't persisted yet. `reservationId` is derived deterministically from `(saleId, userId)`, so a retried purchase reuses the same id and the consumer's `ON CONFLICT (reservation_id)` makes the whole flow idempotent end-to-end.
 
 ## Design choices & trade-offs
 
-| Decision | Why | Trade-off |
-|---|---|---|
-| **Lua script** for the decision | One round-trip, no lock contention, no retry loop | More logic in Redis; mitigated by keeping the script tiny and well-tested |
-| **Redis (decision) + Postgres (ledger)** split | Instant user feedback + durable, queryable audit | Eventual consistency between the two — bounded by consumer lag, repaired by reconciliation |
-| **Redis Streams** for the queue | One fewer container than RabbitMQ; native PEL + `XAUTOCLAIM` replay | Not a full broker; RabbitMQ is a documented drop-in |
-| **`remaining` is advisory** | The Lua script is the sole authority | A stale "1 left" → `SOLD_OUT` is expected, not a bug |
-| **Stateless workers behind Nginx** | Scale out by adding replicas; no sticky sessions | Requires an external store for all state (which we have) |
-| **Server-issued session identity** | `userId` is bound to a signed, HTTP-only cookie via `POST /api/session` and read server-side — never trusted from the body, so it can't be spoofed per request | No password/verification step, so a determined actor can still mint many identities; the real anti-abuse control at that point is rate limiting + (future) verified accounts |
-| **Per-IP rate limiting (nginx + Fastify)** | A flash sale is a prime abuse/DoS target; throttle at the edge and the app | A single-source load test must disable it (`RATE_LIMIT_MAX=0`) since one IP isn't representative |
-| **In-flight load shedding (`MAX_INFLIGHT`)** | Bounds a worker's total concurrency (not just per-IP rate); over the cap it fails fast with `503 BUSY` before the hot path, so a herd spread over many IPs can't collapse the event loop | Sheds whole requests rather than queuing them; a virtual waiting room is the gentler (future) alternative |
-| **Window check via Redis `TIME` inside Lua** | No dependence on (possibly skewed) API replica clocks; no time-of-check/time-of-use gap | Relies on Redis 7+ effects replication to stay deterministic |
-| **Fail closed on Redis errors (503)** | Never risk overselling via a DB fallback | Availability dips if Redis is down; answer is Redis HA (Sentinel/Cluster) |
+| Decision                                       | Why                                                                                                                                                                                                                                                                                                                                      | Trade-off                                                                                                                                                                                                                        |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Lua script** for the decision                | One round-trip, no lock contention, no retry loop                                                                                                                                                                                                                                                                                        | More logic in Redis; mitigated by keeping the script tiny and well-tested                                                                                                                                                        |
+| **Redis (decision) + Postgres (ledger)** split | Instant user feedback + durable, queryable audit                                                                                                                                                                                                                                                                                         | Eventual consistency between the two — bounded by consumer lag, repaired by reconciliation                                                                                                                                       |
+| **Redis Streams** for the queue                | One fewer container than RabbitMQ; native PEL + `XAUTOCLAIM` replay                                                                                                                                                                                                                                                                      | Not a full broker; RabbitMQ is a documented drop-in                                                                                                                                                                              |
+| **`remaining` is advisory**                    | The Lua script is the sole authority                                                                                                                                                                                                                                                                                                     | A stale "1 left" → `SOLD_OUT` is expected, not a bug                                                                                                                                                                             |
+| **Stateless workers behind Nginx**             | Scale out by adding replicas; no sticky sessions                                                                                                                                                                                                                                                                                         | Requires an external store for all state (which we have)                                                                                                                                                                         |
+| **Verified-identifier session**                | Identity is bound to a signed, HTTP-only cookie only after a two-step challenge (`POST /api/session/request` → `POST /api/session/verify`), never trusted from the body. Issuing a session behind a verification step (+ a per-code brute-force cap + per-IP rate limiting on `request`) stops one actor cheaply minting many identities | Code delivery is mocked here (`AUTH_REVEAL_CODES`) since there's no email/SMS provider; with a real provider the code travels out of band and the abuse-resistance becomes real. Demo convenience returns the code to the client |
+| **Per-IP rate limiting (nginx + Fastify)**     | A flash sale is a prime abuse/DoS target; throttle at the edge and the app                                                                                                                                                                                                                                                               | A single-source load test must disable it (`RATE_LIMIT_MAX=0`) since one IP isn't representative                                                                                                                                 |
+| **In-flight load shedding (`MAX_INFLIGHT`)**   | Bounds a worker's total concurrency (not just per-IP rate); over the cap it fails fast with `503 BUSY` before the hot path, so a herd spread over many IPs can't collapse the event loop                                                                                                                                                 | Sheds whole requests rather than queuing them; a virtual waiting room is the gentler (future) alternative                                                                                                                        |
+| **Window check via Redis `TIME` inside Lua**   | No dependence on (possibly skewed) API replica clocks; no time-of-check/time-of-use gap                                                                                                                                                                                                                                                  | Relies on Redis 7+ effects replication to stay deterministic                                                                                                                                                                     |
+| **Fail closed on Redis errors (503)**          | Never risk overselling via a DB fallback                                                                                                                                                                                                                                                                                                 | Availability dips if Redis is down; answer is Redis HA (Sentinel/Cluster)                                                                                                                                                        |
 
 ### Implemented vs. conceptual
 
@@ -137,16 +137,22 @@ docker compose up -d --build
 ```
 
 Then open **http://localhost:8080** for the UI, or hit the API directly. Identity
-comes from a signed, HTTP-only **session cookie** (issued by `POST /api/session`),
-not from the request body — so use a cookie jar:
+comes from a signed, HTTP-only **session cookie** issued after a two-step
+verification (request a code → verify it), not from the request body — so use a
+cookie jar. In the demo the code is returned in the `request` response (mock
+delivery, `AUTH_REVEAL_CODES=true`); in production it would be emailed.
 
 ```bash
 curl http://localhost:8080/api/sale/status
 
-# 1) Identify (sets the session cookie)
-curl -c jar.txt -X POST http://localhost:8080/api/session \
-  -H 'content-type: application/json' -d '{"userId":"alice@example.com"}'
-# 2) Purchase + check, authenticated by the cookie (no userId in the body)
+# 1) Request a verification code for an identifier (demo returns it in the body)
+CODE=$(curl -s -X POST http://localhost:8080/api/session/request \
+  -H 'content-type: application/json' -d '{"identifier":"alice@example.com"}' \
+  | sed -n 's/.*"code":"\([0-9]*\)".*/\1/p')
+# 2) Verify the code → sets the session cookie
+curl -c jar.txt -X POST http://localhost:8080/api/session/verify \
+  -H 'content-type: application/json' -d "{\"identifier\":\"alice@example.com\",\"code\":\"$CODE\"}"
+# 3) Purchase + check, authenticated by the cookie (no identifier in the body)
 curl -b jar.txt -X POST http://localhost:8080/api/sale/purchase
 curl -b jar.txt http://localhost:8080/api/sale/secured
 ```
@@ -190,50 +196,60 @@ npm run -w @flashsale/server test:coverage   # coverage report
 ```
 
 - **Server unit** — `deriveLifecycle` boundaries, Lua-code → HTTP-status mapping, and the `SaleService` class (mocked Redis: argument order to the Lua command, status clamping, fail-closed on un-seeded).
-- **Server integration** — session-authenticated purchase, idempotent repeat (`ALREADY_PURCHASED`), `SOLD_OUT` = 409, window enforcement = 403, `secured` reflects state, `401` without a session, `503` when un-seeded, `/health`, admin reset token-gating, and reset disabled → `404`.
+- **Server integration** — the verification flow (request→verify, unverified identifiers get no session, the 5-attempt brute-force cap), session-authenticated purchase, idempotent repeat (`ALREADY_PURCHASED`), `SOLD_OUT` = 409, window enforcement = 403, `secured` reflects state, `401` without a session, `503` when un-seeded, `/health`, admin reset token-gating, reset disabled → `404`, and per-IP rate limiting (`429 RATE_LIMITED`, keyed per client).
 - **Server stress (deterministic)** — the correctness proof under contention:
   - 5,000 concurrent unique users against stock = 100 → **exactly 100 winners**, 0 oversold, exactly 100 durable orders enqueued.
   - 1,000 concurrent requests from the **same** user → **exactly 1 win**, one unit consumed, exactly one order enqueued.
 - **Consumer** — the durable path: a valid entry persists, a malformed one is **dead-lettered** (not silently dropped), a stalled (delivered-but-unacked) entry is **reclaimed** (and the reclaim loop terminates), plus idempotent Postgres writes (`inserted` / `duplicate_reservation` / `duplicate_user`) against a real database.
-- **Frontend** — `canBuy` gating per lifecycle state, the session→purchase flow, outcome→feedback mapping, and the `aria-live` status region.
+- **Frontend** — `canBuy` gating per lifecycle state, the request→verify→purchase flow, resuming a still-valid session on mount, outcome→feedback mapping, the offline banner, the countdown formatter, and the `aria-live` status region.
+
+### Quality gates
+
+`npm run lint` (ESLint flat config — TypeScript, React hooks, jsx-a11y), `npm run format:check` (Prettier), and `npm run typecheck` (per-workspace `tsc`, including the web app and its tests) all run in CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) on Node 20 & 22, followed by the full test suite against Redis + Postgres service containers and the k6 stress job — which **fails the build** on any overselling.
 
 ## Stress test — load (k6)
 
 The k6 test drives the API workers directly (`BASE_URL=http://server:3000`),
-deliberately bypassing the edge rate limiter — which would *correctly* throttle a
+deliberately bypassing the edge rate limiter — which would _correctly_ throttle a
 single-source flood — and asserts the no-oversell invariant in `teardown`. Run the
 stack with reset enabled (k6 resets to a clean slate), a token, and rate limiting
 off:
 
 ```bash
-ADMIN_RESET_ENABLED=true ADMIN_TOKEN=stress RATE_LIMIT_MAX=0 docker compose up -d --build
-ADMIN_TOKEN=stress docker compose --profile stress run --rm k6 run /scripts/flash-sale.js
+# Pass the SAME env to both commands — `compose run` otherwise recreates the
+# `server` dependency with default env and disables the admin reset (setup 404).
+export ADMIN_RESET_ENABLED=true ADMIN_TOKEN=stress RATE_LIMIT_MAX=0 AUTH_REVEAL_CODES=true
+docker compose up -d --build
+docker compose --profile stress run --rm k6 run /scripts/flash-sale.js
 # tune load:  ... run --rm -e PEAK_VUS=2000 k6 run /scripts/flash-sale.js
 ```
 
-Each iteration identifies a unique user (`POST /api/session`) then attempts one
-purchase, so `PURCHASED` outcomes are capped at the seeded stock — overselling
-would show as *more winners than stock*. The `teardown` **fails the run** unless
+Each iteration verifies a unique identifier (`request` → `verify` → cookie, which
+is why the stack runs with `AUTH_REVEAL_CODES=true`) then attempts one purchase,
+so `PURCHASED` outcomes are capped at the seeded stock — overselling would show as
+_more winners than stock_. The `teardown` **fails the run** unless
 `remaining === 0` and `sold === totalStock`, so the invariant is machine-checked,
 not eyeballed. `409 SOLD_OUT` is an expected status once stock is gone (not a
 failure).
 
 ### Measured results
 
-Ramp to **300 VUs over 30s** on a laptop (Docker Desktop), stock = 1000:
+Ramp to **300 VUs over 30s** on a laptop (Docker Desktop), stock = 1000, each
+iteration running the full `request → verify → purchase` flow:
 
-| Metric | Result |
-|---|---|
-| Total requests | **730,933** (~24,000 req/s) |
-| Genuine failures (5xx / timeout) | **0.00%** |
-| Checks passed | **100%** (730,933) |
-| `PURCHASED` (winners) | **1000 / 1000 stock** |
-| **Oversold** | **0** |
-| Distinct buyers persisted to Postgres | **= winners**, lag 0 (eventual consistency converges) |
-| `teardown` invariant (`remaining===0`, `sold===stock`) | **✓ passed** |
+| Metric                                                 | Result                                                |
+| ------------------------------------------------------ | ----------------------------------------------------- |
+| Total requests                                         | **571,929** (~19,100 req/s)                           |
+| Iterations (full auth+purchase flows)                  | **190,642**                                           |
+| Genuine failures (5xx / timeout)                       | **0.00%** (0 / 571,929)                               |
+| Checks passed                                          | **100%** (381,287)                                    |
+| `PURCHASED` (winners)                                  | **1000 / 1000 stock**                                 |
+| **Oversold**                                           | **0**                                                 |
+| Distinct buyers persisted to Postgres                  | **= winners**, lag 0 (eventual consistency converges) |
+| `teardown` invariant (`remaining===0`, `sold===stock`) | **✓ passed**                                          |
 
 The headline numbers — **0 oversold, exactly `stock` winners, 0 server errors**,
-and a teardown that *fails the build* on any violation — are the proof the
+and a teardown that _fails the build_ on any violation — are the proof the
 concurrency controls hold. (Throughput scales with the host; the in-process burst
 tests show the Redis hot path resolving in well under a millisecond.)
 
@@ -251,6 +267,18 @@ docker compose up -d --scale server=2     # simulate losing a worker (replicas a
 # Kill a consumer → its unacked entries stay in the stream's pending list and are
 # reclaimed (XAUTOCLAIM, draining the whole PEL) by another consumer; no lost orders.
 docker kill $(docker compose ps -q consumer | head -1)
+
+# Reconcile Redis (buyers) against Postgres (orders) — drift detection + alert.
+npm run -w @flashsale/consumer reconcile
 ```
+
+**Durability honesty.** Redis runs AOF with `appendfsync everysec`, so a hard crash
+can lose up to ~1s of writes. Because the stock decrement, buyer record, and stream
+entry are written in one script, they are lost _together_ (consistent — an
+under-count, never an oversell). The **reconciliation job** (`npm run -w
+@flashsale/consumer reconcile`) compares the Redis buyers set against the Postgres
+order count and flags drift (consumer lag vs. true loss), the backstop for that
+window; `appendfsync always` or a replica with `WAIT` narrows it further at a
+latency cost.
 
 See [docs/architecture.md](docs/architecture.md#fault-tolerance) for the full model.

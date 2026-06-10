@@ -4,10 +4,13 @@ import { Counter } from 'k6/metrics';
 
 // Throughput + concurrency-correctness proof. Targets the API workers directly
 // (BASE_URL=http://server:3000) so the edge rate limiter — which would correctly
-// throttle a single-source flood — doesn't cap the test. Each iteration
-// identifies a unique user (session cookie) then attempts one purchase, so the
-// number of PURCHASED outcomes is capped at the seeded stock; overselling would
-// show as more winners than stock, which never happens.
+// throttle a single-source flood — doesn't cap the test. Each iteration verifies a
+// unique identifier (request code → verify → session cookie) then attempts one
+// purchase, so the number of PURCHASED outcomes is capped at the seeded stock;
+// overselling would show as more winners than stock, which never happens.
+//
+// Requires AUTH_REVEAL_CODES=true on the server so the code is returned to the
+// client (mock delivery); this is the documented stress/demo configuration.
 
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
 const PEAK_VUS = Number(__ENV.PEAK_VUS || 1000);
@@ -55,12 +58,24 @@ export function setup() {
 }
 
 export default function () {
-  const userId = `k6-${__VU}-${__ITER}`;
-  // Identify (sets the session cookie in this VU's jar)...
-  http.post(`${BASE_URL}/api/session`, JSON.stringify({ userId }), {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  // ...then purchase using that cookie (no body).
+  const identifier = `k6-${__VU}-${__ITER}`;
+  const json = { headers: { 'Content-Type': 'application/json' } };
+
+  // Step 1: request a verification code (mock delivery returns it in the body)...
+  const codeRes = http.post(
+    `${BASE_URL}/api/session/request`,
+    JSON.stringify({ identifier }),
+    json,
+  );
+  let code = '';
+  try {
+    code = codeRes.json('code');
+  } catch (_e) {
+    code = '';
+  }
+  // Step 2: verify to obtain the session cookie (stored in this VU's jar)...
+  http.post(`${BASE_URL}/api/session/verify`, JSON.stringify({ identifier, code }), json);
+  // Step 3: purchase using that cookie (no body).
   const res = http.post(`${BASE_URL}/api/sale/purchase`);
 
   let status = '';

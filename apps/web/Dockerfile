@@ -16,6 +16,9 @@ COPY apps/web/package.json apps/web/
 RUN npm install --no-audit --no-fund
 
 COPY tsconfig.base.json ./
+# The SPA imports the shared contract from @flashsale/sdk (source), so its files
+# must be present for Vite to resolve the workspace package at build time.
+COPY packages/sdk ./packages/sdk
 COPY apps/web ./apps/web
 RUN npm run -w @flashsale/web build
 

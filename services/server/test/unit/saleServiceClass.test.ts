@@ -56,7 +56,20 @@ describe('SaleService', () => {
     expect(args[2]).toBe(keys.stream);
     expect(args[3]).toBe(keys.meta);
     expect(args[4]).toBe('alice');
-    expect(typeof args[5]).toBe('string'); // reservationId (uuid)
+    expect(typeof args[5]).toBe('string'); // reservationId
+  });
+
+  it('derives a stable reservationId per user so retries are idempotent', async () => {
+    const redis = mockRedis();
+    const svc = new SaleService(redis, SALE_ID);
+    await svc.purchase('alice');
+    await svc.purchase('alice');
+    const calls = (redis.purchase as ReturnType<typeof vi.fn>).mock.calls;
+    // Same user → same reservation id on every attempt...
+    expect(calls[0][5]).toBe(calls[1][5]);
+    // ...but different users get distinct ids.
+    await svc.purchase('bob');
+    expect(calls[2][5]).not.toBe(calls[0][5]);
   });
 
   it('purchase does not read metadata on the hot path (the Lua script does)', async () => {

@@ -1,15 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createRig, type TestRig } from '../helpers.js';
+import { createRig, redisReachable, type TestRig } from '../helpers.js';
 import { saleKeys } from '../../src/keys.js';
+
+const HAS_REDIS = await redisReachable();
 
 /**
  * Deterministic correctness-under-contention proof. Unlike a throughput test,
  * this asserts exact invariants: with stock = N and far more concurrent buyers,
  * exactly N succeed, nobody buys twice, and the durable stream holds exactly N
  * orders. The whole point of the Lua script is that these hold under any
- * interleaving.
+ * interleaving. Skipped (not failed) when no Redis is reachable.
  */
-describe('stress: concurrency invariants', () => {
+describe.skipIf(!HAS_REDIS)('stress: concurrency invariants', () => {
   let rig: TestRig;
 
   beforeAll(async () => {
@@ -25,9 +27,13 @@ describe('stress: concurrency invariants', () => {
     const USERS = 5_000;
     await rig.seed({ totalStock: STOCK });
 
-    const responses = await Promise.all(
-      Array.from({ length: USERS }, (_, i) => rig.purchase(`user-${i}`)),
+    // Establish each user's session up front, then fire the purchase herd with
+    // the cookies already in hand. This keeps the timed contention purely on the
+    // purchase hot path (the Lua script) rather than the auth round-trips.
+    const cookies = await Promise.all(
+      Array.from({ length: USERS }, (_, i) => rig.session(`user-${i}`)),
     );
+    const responses = await Promise.all(cookies.map((token) => rig.purchaseWithCookie(token)));
 
     const statuses = responses.map((r) => r.json().status as string);
     const purchased = statuses.filter((s) => s === 'PURCHASED').length;
@@ -49,8 +55,10 @@ describe('stress: concurrency invariants', () => {
     const STOCK = 100;
     await rig.seed({ totalStock: STOCK });
 
+    // One real user => one session, clicking "buy" 1,000 times concurrently.
+    const token = await rig.session('solo');
     const responses = await Promise.all(
-      Array.from({ length: 1_000 }, () => rig.purchase('solo')),
+      Array.from({ length: 1_000 }, () => rig.purchaseWithCookie(token)),
     );
 
     const statuses = responses.map((r) => r.json().status as string);

@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "start": "node --import tsx src/index.ts",
+    "reconcile": "node --import tsx src/reconcile.ts",
     "test": "vitest run"
   },
   "dependencies": {

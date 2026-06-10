@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Cancel superseded runs on the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: lint · typecheck · test (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 5
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: flashsale
+          POSTGRES_PASSWORD: flashsale
+          POSTGRES_DB: flashsale
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U flashsale"
+          --health-interval 5s --health-timeout 3s --health-retries 5
+
+    env:
+      REDIS_URL: redis://localhost:6379
+      DATABASE_URL: postgres://flashsale:flashsale@localhost:5432/flashsale
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Format check
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test (unit · integration · stress · web · consumer)
+        run: npm test
+
+  stress:
+    name: k6 stress · oversell invariant
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bring up the full stack (reset on, rate limit off)
+        env:
+          ADMIN_RESET_ENABLED: 'true'
+          ADMIN_TOKEN: stress
+          RATE_LIMIT_MAX: '0'
+          AUTH_REVEAL_CODES: 'true'
+        run: docker compose up -d --build
+      - name: Wait for the edge to report healthy
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/health >/dev/null 2>&1; then
+              echo "healthy"; exit 0
+            fi
+            sleep 2
+          done
+          echo "stack did not become healthy"; docker compose ps; exit 1
+      - name: Run k6 (teardown fails the job on any overselling)
+        # The same env must be passed here: `compose run` recreates the `server`
+        # dependency with default env otherwise (disabling admin reset → setup 404).
+        env:
+          ADMIN_RESET_ENABLED: 'true'
+          ADMIN_TOKEN: stress
+          RATE_LIMIT_MAX: '0'
+          AUTH_REVEAL_CODES: 'true'
+        run: docker compose --profile stress run --rm -e PEAK_VUS=300 k6 run /scripts/flash-sale.js
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

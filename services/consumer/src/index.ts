@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import Redis from 'ioredis';
 import { saleKeys } from '@flashsale/sdk';
 import { OrderStore, type OrderRecord } from './db.js';
@@ -24,6 +25,9 @@ const DLQ = `${STREAM}:dlq`;
 const RECLAIM_IDLE_MS = Number(process.env.RECLAIM_IDLE_MS ?? 30_000);
 // After this many failed deliveries an entry is considered poison and dead-lettered.
 const MAX_DELIVERIES = Number(process.env.MAX_DELIVERIES ?? 5);
+// Touched once per loop; a Docker HEALTHCHECK fails it stale so a *wedged* (but
+// not crashed) consumer gets restarted. Crashes are caught by the process exit.
+const HEARTBEAT_FILE = process.env.HEARTBEAT_FILE ?? '/tmp/consumer-alive';
 
 type StreamEntry = [id: string, fields: string[]];
 
@@ -51,7 +55,9 @@ function toOrder(fields: string[]): OrderRecord | null {
 
 function log(msg: string, extra?: Record<string, unknown>): void {
   // eslint-disable-next-line no-console
-  console.log(JSON.stringify({ ts: new Date().toISOString(), consumer: CONSUMER_NAME, msg, ...extra }));
+  console.log(
+    JSON.stringify({ ts: new Date().toISOString(), consumer: CONSUMER_NAME, msg, ...extra }),
+  );
 }
 
 /** Move an unprocessable entry to the DLQ and ack it so it stops being redelivered. */
@@ -115,15 +121,12 @@ async function processEntries(
  * group. XPENDING (extended) exposes the per-entry delivery count.
  */
 async function dlqPoisonEntries(redis: Redis): Promise<void> {
-  const pending = (await redis.xpending(
-    STREAM,
-    GROUP,
-    'IDLE',
-    RECLAIM_IDLE_MS,
-    '-',
-    '+',
-    100,
-  )) as [id: string, consumer: string, idleMs: number, deliveries: number][];
+  const pending = (await redis.xpending(STREAM, GROUP, 'IDLE', RECLAIM_IDLE_MS, '-', '+', 100)) as [
+    id: string,
+    consumer: string,
+    idleMs: number,
+    deliveries: number,
+  ][];
 
   for (const [id, , , deliveries] of pending ?? []) {
     if (deliveries >= MAX_DELIVERIES) {
@@ -155,6 +158,14 @@ async function reclaimStalled(store: OrderStore, redis: Redis): Promise<void> {
     )) as [string, StreamEntry[], string[]];
     cursor = res?.[0] ?? START;
     const entries = res?.[1] ?? [];
+    // Third element = PEL ids that no longer exist in the stream (trimmed/XDEL'd
+    // out from under us). With inline trimming removed this should always be
+    // empty; if it isn't, an order was lost before persistence — surface it loudly
+    // so reconciliation/alerting can act rather than letting it vanish silently.
+    const deleted = res?.[2] ?? [];
+    if (deleted.length > 0) {
+      log('DATA LOSS: pending entries trimmed before persistence', { ids: deleted });
+    }
     if (entries.length > 0) {
       log('reclaimed stalled entries', { count: entries.length });
       await processEntries(store, redis, entries);
@@ -218,6 +229,9 @@ async function main(): Promise<void> {
         sinceReclaim = 0;
         await reclaimStalled(store, redis);
       }
+
+      // Liveness heartbeat — a stalled loop stops refreshing it.
+      await writeFile(HEARTBEAT_FILE, new Date().toISOString()).catch(() => {});
     } catch (err) {
       if (!running) break;
       const msg = String(err);
