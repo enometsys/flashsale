@@ -59,16 +59,18 @@ is in **[docs/architecture.md](docs/architecture.md)**. The API contract is in
 ### The concurrency core ([`services/server/src/lua/purchase.lua`](services/server/src/lua/purchase.lua))
 
 ```lua
-if now < startMs then return -3 end                       -- NOT_STARTED
-if now > endMs   then return -2 end                       -- ENDED
+local meta = redis.call('HMGET', metaKey, 'startMs', 'endMs', 'totalStock', 'productId')
+if not meta[1] then return -4 end                         -- NOT_SEEDED (fail closed)
+local now = redis_time_ms()                               -- Redis's own clock, no replica skew
+if now < tonumber(meta[1]) then return -3 end             -- NOT_STARTED
+if now > tonumber(meta[2]) then return -2 end             -- ENDED
 if redis.call('SISMEMBER', buyers, userId) == 1 then
   return 1                                                 -- ALREADY_PURCHASED (idempotent)
 end
-local stock = tonumber(redis.call('GET', stockKey) or '0')
-if stock <= 0 then return -1 end                           -- SOLD_OUT
+if tonumber(redis.call('GET', stockKey) or '0') <= 0 then return -1 end  -- SOLD_OUT
 redis.call('DECR', stockKey)
 redis.call('SADD', buyers, userId)
-redis.call('XADD', stream, '*', 'user', userId, 'rid', reservationId, ...)  -- durable enqueue
+redis.call('XADD', stream, 'MAXLEN', '~', meta[3], '*', 'user', userId, 'rid', reservationId, ...)
 return 0                                                   -- SUCCESS
 ```
 
@@ -85,13 +87,15 @@ return 0                                                   -- SUCCESS
 | **Redis Streams** for the queue | One fewer container than RabbitMQ; native PEL + `XAUTOCLAIM` replay | Not a full broker; RabbitMQ is a documented drop-in |
 | **`remaining` is advisory** | The Lua script is the sole authority | A stale "1 left" → `SOLD_OUT` is expected, not a bug |
 | **Stateless workers behind Nginx** | Scale out by adding replicas; no sticky sessions | Requires an external store for all state (which we have) |
-| **`userId` as identity (no auth)** | Keeps the exercise focused | Production needs authenticated identity for one-per-user to mean anything |
+| **Server-issued session identity** | `userId` is bound to a signed, HTTP-only cookie via `POST /api/session` and read server-side — never trusted from the body, so it can't be spoofed per request | No password/verification step, so a determined actor can still mint many identities; the real anti-abuse control at that point is rate limiting + (future) verified accounts |
+| **Per-IP rate limiting (nginx + Fastify)** | A flash sale is a prime abuse/DoS target; throttle at the edge and the app | A single-source load test must disable it (`RATE_LIMIT_MAX=0`) since one IP isn't representative |
+| **Window check via Redis `TIME` inside Lua** | No dependence on (possibly skewed) API replica clocks; no time-of-check/time-of-use gap | Relies on Redis 7+ effects replication to stay deterministic |
 | **Fail closed on Redis errors (503)** | Never risk overselling via a DB fallback | Availability dips if Redis is down; answer is Redis HA (Sentinel/Cluster) |
 
 ### Implemented vs. conceptual
 
-- **Implemented & live here:** Nginx LB, 3 Fastify workers, Redis + Lua, Redis Streams + 2 real consumers, Postgres with unique constraints, React SPA, full test suite incl. stress.
-- **Conceptual (documented, not built):** Redis HA failover, cloud autoscaling/ALB, real auth, a payment step with reservation TTL, multi-region clock sync. See [docs/architecture.md](docs/architecture.md).
+- **Implemented & live here:** Nginx LB (rate-limited, with timeouts + retry), 3 Fastify workers (Helmet, CORS allowlist, session auth, rate limiting), Redis + Lua, Redis Streams + 2 real consumers (dead-letter + poison handling), Postgres with unique constraints, React SPA, full test suite (server unit/integration/stress, consumer stream+DB, frontend component) incl. a k6 load test that asserts the no-oversell invariant.
+- **Conceptual (documented, not built):** Redis HA failover, cloud autoscaling/ALB, verified user accounts + payment step with reservation TTL, multi-region clock sync, Redis Cluster (keys are already hash-tagged `sale:{id}:…` for it). See [docs/architecture.md](docs/architecture.md).
 
 ## Project structure
 
@@ -130,16 +134,28 @@ sale automatically:
 docker compose up -d --build
 ```
 
-Then open **http://localhost:8080** for the UI, or hit the API directly:
+Then open **http://localhost:8080** for the UI, or hit the API directly. Identity
+comes from a signed, HTTP-only **session cookie** (issued by `POST /api/session`),
+not from the request body — so use a cookie jar:
 
 ```bash
 curl http://localhost:8080/api/sale/status
-curl -X POST http://localhost:8080/api/sale/purchase \
+
+# 1) Identify (sets the session cookie)
+curl -c jar.txt -X POST http://localhost:8080/api/session \
   -H 'content-type: application/json' -d '{"userId":"alice@example.com"}'
-curl "http://localhost:8080/api/sale/secured?userId=alice@example.com"
+# 2) Purchase + check, authenticated by the cookie (no userId in the body)
+curl -b jar.txt -X POST http://localhost:8080/api/sale/purchase
+curl -b jar.txt http://localhost:8080/api/sale/secured
 ```
 
 Tear down with `docker compose down -v`.
+
+> **Security defaults:** the admin reset endpoint is **disabled** by default and,
+> when enabled, requires an `X-Admin-Token`. Per-IP rate limiting is on (nginx +
+> Fastify). `SESSION_SECRET` must be overridden in production (the server refuses
+> to boot with the built-in dev sentinel under `NODE_ENV=production`); set
+> `SECURE_COOKIES=true` when serving over HTTPS. See `.env.example`.
 
 The sale defaults to **active for 1 hour starting at bring-up**, 1000 units. Override
 via env in `docker-compose.yml` / `.env` (`TOTAL_STOCK`, `SALE_START`, `SALE_END`,
@@ -159,70 +175,80 @@ The Vite dev server proxies `/api` to the server, so open http://localhost:5173.
 
 ## Testing
 
-Tests need Redis running (`npm run infra:up`).
+Tests need Redis **and** Postgres running (`npm run infra:up`).
 
 ```bash
-npm run test:unit          # pure logic: lifecycle boundaries, code→HTTP mapping (no Redis)
+npm test                   # everything, across all workspaces, via turbo
+npm run test:unit          # server pure logic (no Redis)
 npm run test:integration   # full request → Lua → response via Fastify .inject()
 npm run stress             # deterministic concurrency-invariant tests
-npm test                   # all of the above
+npm run -w @flashsale/consumer test   # stream → ack/DLQ/reclaim + idempotent Postgres writes
+npm run -w @flashsale/web test        # React component tests
+npm run -w @flashsale/server test:coverage   # coverage report
 ```
 
-- **Unit** — `deriveLifecycle` boundary behavior and the Lua-code → HTTP-status mapping.
-- **Integration** — purchase, idempotent repeat (`ALREADY_PURCHASED`), `SOLD_OUT` = 409, window enforcement = 403, `secured` reflects state, admin reset.
-- **Stress (deterministic)** — the correctness proof under contention:
+- **Server unit** — `deriveLifecycle` boundaries, Lua-code → HTTP-status mapping, and the `SaleService` class (mocked Redis: argument order to the Lua command, status clamping, fail-closed on un-seeded).
+- **Server integration** — session-authenticated purchase, idempotent repeat (`ALREADY_PURCHASED`), `SOLD_OUT` = 409, window enforcement = 403, `secured` reflects state, `401` without a session, `503` when un-seeded, `/health`, admin reset token-gating, and reset disabled → `404`.
+- **Server stress (deterministic)** — the correctness proof under contention:
   - 5,000 concurrent unique users against stock = 100 → **exactly 100 winners**, 0 oversold, exactly 100 durable orders enqueued.
-  - 1,000 concurrent requests from the **same** user → **exactly 1 win**, one unit consumed.
+  - 1,000 concurrent requests from the **same** user → **exactly 1 win**, one unit consumed, exactly one order enqueued.
+- **Consumer** — the durable path: a valid entry persists, a malformed one is **dead-lettered** (not silently dropped), a stalled (delivered-but-unacked) entry is **reclaimed** (and the reclaim loop terminates), plus idempotent Postgres writes (`inserted` / `duplicate_reservation` / `duplicate_user`) against a real database.
+- **Frontend** — `canBuy` gating per lifecycle state, the session→purchase flow, outcome→feedback mapping, and the `aria-live` status region.
 
 ## Stress test — load (k6)
 
-Against the full Dockerized stack (Nginx → workers → Redis → stream → consumers → Postgres):
+The k6 test drives the API workers directly (`BASE_URL=http://server:3000`),
+deliberately bypassing the edge rate limiter — which would *correctly* throttle a
+single-source flood — and asserts the no-oversell invariant in `teardown`. Run the
+stack with reset enabled (k6 resets to a clean slate), a token, and rate limiting
+off:
 
 ```bash
-docker compose up -d --build
-npm run stress:k6
-# or tune load:  docker compose --profile stress run --rm -e PEAK_VUS=2000 k6 run /scripts/flash-sale.js
+ADMIN_RESET_ENABLED=true ADMIN_TOKEN=stress RATE_LIMIT_MAX=0 docker compose up -d --build
+ADMIN_TOKEN=stress docker compose --profile stress run --rm k6 run /scripts/flash-sale.js
+# tune load:  ... run --rm -e PEAK_VUS=2000 k6 run /scripts/flash-sale.js
 ```
 
-Each k6 iteration uses a unique `userId`, so the number of `PURCHASED` outcomes
-is capped at the seeded stock — overselling would show up as *more winners than
-stock*, which never happens. `409 SOLD_OUT` is the correct response once stock is
-gone, so it is registered as an expected status (not a failure).
+Each iteration identifies a unique user (`POST /api/session`) then attempts one
+purchase, so `PURCHASED` outcomes are capped at the seeded stock — overselling
+would show as *more winners than stock*. The `teardown` **fails the run** unless
+`remaining === 0` and `sold === totalStock`, so the invariant is machine-checked,
+not eyeballed. `409 SOLD_OUT` is an expected status once stock is gone (not a
+failure).
 
 ### Measured results
 
-Single clean run, ramp to **1000 VUs over 30s** on a laptop (Docker Desktop):
+Ramp to **300 VUs over 30s** on a laptop (Docker Desktop), stock = 1000:
 
 | Metric | Result |
 |---|---|
-| Total requests | **84,600** (~2,800 req/s) |
+| Total requests | **730,933** (~24,000 req/s) |
 | Genuine failures (5xx / timeout) | **0.00%** |
+| Checks passed | **100%** (730,933) |
 | `PURCHASED` (winners) | **1000 / 1000 stock** |
 | **Oversold** | **0** |
-| Duplicate buyers (Postgres) | **0** |
-| Redis sold-count vs Postgres durable count | **1000 == 1000** (eventual consistency converges) |
-| Latency (median / p95) | ~35 ms / ~365 ms |
+| Distinct buyers persisted to Postgres | **= winners**, lag 0 (eventual consistency converges) |
+| `teardown` invariant (`remaining===0`, `sold===stock`) | **✓ passed** |
 
-The headline numbers — **0 oversold, 0 duplicate buyers, exactly `stock`
-winners, 0 server errors** — are the proof the concurrency controls hold. The p95
-tail is dominated by Docker Desktop's userspace networking under 1000 concurrent
-VUs on a single host; the in-process burst tests show the Redis hot path itself
-resolving in well under a millisecond, and the median request is ~35 ms.
+The headline numbers — **0 oversold, exactly `stock` winners, 0 server errors**,
+and a teardown that *fails the build* on any violation — are the proof the
+concurrency controls hold. (Throughput scales with the host; the in-process burst
+tests show the Redis hot path resolving in well under a millisecond.)
 
 ### Why "no overselling" is guaranteed at every layer
 
-1. **Redis** — the atomic Lua script can't decrement below zero or admit a user twice.
-2. **Postgres** — `UNIQUE(sale_id, user_id)` and `UNIQUE(reservation_id)` are a hard backstop; the consumer's `ON CONFLICT DO NOTHING` makes at-least-once redelivery a no-op (effectively-once writes).
+1. **Redis** — the atomic Lua script can't decrement below zero or admit a user twice (window check, dedup, decrement, and durable enqueue are one indivisible step).
+2. **Postgres** — `UNIQUE(sale_id, user_id)` and `UNIQUE(reservation_id)` are a hard backstop; the consumer's targeted `ON CONFLICT (reservation_id) DO NOTHING` makes at-least-once redelivery a no-op (effectively-once writes), while a genuine `(sale_id, user_id)` violation is surfaced loudly rather than masked.
 
 ## Fault tolerance (quick tour)
 
 ```bash
-# Kill a worker mid-load → Nginx routes around it, oversold count stays 0.
-docker compose kill server-1
+# Kill a worker mid-load → Nginx re-resolves and routes around it; oversold stays 0.
+docker compose up -d --scale server=2     # simulate losing a worker (replicas are unnamed)
 
-# Kill a consumer → unacked entries sit in the stream's pending list and are
-# reclaimed (XAUTOCLAIM) by another consumer on restart; no lost orders.
-docker compose kill consumer-1 && docker compose start consumer-1
+# Kill a consumer → its unacked entries stay in the stream's pending list and are
+# reclaimed (XAUTOCLAIM, draining the whole PEL) by another consumer; no lost orders.
+docker kill $(docker compose ps -q consumer | head -1)
 ```
 
 See [docs/architecture.md](docs/architecture.md#fault-tolerance) for the full model.

@@ -13,12 +13,9 @@ export interface PurchaseRedis extends Redis {
     stockKey: string,
     buyersKey: string,
     streamKey: string,
+    metaKey: string,
     userId: string,
-    nowMs: number,
-    startMs: number,
-    endMs: number,
     reservationId: string,
-    productId: string,
   ): Promise<number>;
 }
 
@@ -31,7 +28,7 @@ export function createRedis(url: string, options: RedisOptions = {}): PurchaseRe
     ...options,
   });
 
-  redis.defineCommand('purchase', { numberOfKeys: 3, lua: purchaseLua });
+  redis.defineCommand('purchase', { numberOfKeys: 4, lua: purchaseLua });
 
   return redis as PurchaseRedis;
 }

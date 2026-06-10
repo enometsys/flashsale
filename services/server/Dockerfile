@@ -1,15 +1,29 @@
-# Build context is the repo root (see docker-compose.yml) so the workspace and
-# the @flashsale/sdk package are available.
-FROM node:22-alpine
-
+# Multi-stage build. Build context is the repo root (see docker-compose.yml) so
+# the workspace and @flashsale/sdk are available. Pin base images by @sha256 in
+# CI for full reproducibility.
+FROM node:22-alpine AS builder
 WORKDIR /app
 
-# Only the files needed to install + run the server workspace.
+# Copy only manifests first so `npm ci` is cached until dependencies change.
+COPY package.json package-lock.json ./
+COPY packages/sdk/package.json packages/sdk/
+COPY services/server/package.json services/server/
+COPY services/consumer/package.json services/consumer/
+COPY apps/web/package.json apps/web/
+# Production deps only (tsx is a prod dep and is the runtime loader).
+RUN npm ci --omit=dev
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY --from=builder /app/node_modules ./node_modules
 COPY package.json tsconfig.base.json ./
 COPY packages/sdk ./packages/sdk
 COPY services/server ./services/server
 
-RUN npm install
+# Run as the image's built-in non-root user.
+USER node
 
 EXPOSE 3000
 
@@ -18,4 +32,6 @@ EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
   CMD wget -qO- http://127.0.0.1:3000/health || exit 1
 
-CMD ["npm", "run", "-w", "@flashsale/server", "start"]
+# node is PID 1 (not npm) so SIGTERM reaches it and graceful shutdown runs.
+# tsx is loaded via --import to transpile TS on the fly.
+CMD ["node", "--import", "tsx", "services/server/src/index.ts"]

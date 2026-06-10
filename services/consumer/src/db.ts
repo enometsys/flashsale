@@ -10,6 +10,8 @@ export interface OrderRecord {
   reservedAtMs: number;
 }
 
+export type InsertResult = 'inserted' | 'duplicate_reservation' | 'duplicate_user';
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS orders (
   id              BIGSERIAL PRIMARY KEY,
@@ -38,18 +40,29 @@ export class OrderStore {
   }
 
   /**
-   * Idempotent insert. `ON CONFLICT DO NOTHING` (untargeted) absorbs both a
-   * duplicate `reservation_id` (at-least-once redelivery) and a duplicate
-   * `(sale_id, user_id)`. Returns true if a new row was written.
+   * Idempotent insert, targeted on `reservation_id` so the result distinguishes:
+   *  - `inserted`            — a new order was written
+   *  - `duplicate_reservation` — benign at-least-once redelivery of the same reservation
+   *  - `duplicate_user`      — a *different* reservation for an already-winning
+   *                            (sale_id, user_id); the upstream Lua dedup should
+   *                            make this impossible, so it signals a real bug.
    */
-  async insertOrder(order: OrderRecord): Promise<boolean> {
-    const res = await this.pool.query(
-      `INSERT INTO orders (reservation_id, user_id, sale_id, product_id, reserved_at)
-       VALUES ($1, $2, $3, $4, to_timestamp($5 / 1000.0))
-       ON CONFLICT DO NOTHING`,
-      [order.reservationId, order.userId, order.saleId, order.productId, order.reservedAtMs],
-    );
-    return (res.rowCount ?? 0) > 0;
+  async insertOrder(order: OrderRecord): Promise<InsertResult> {
+    try {
+      const res = await this.pool.query(
+        `INSERT INTO orders (reservation_id, user_id, sale_id, product_id, reserved_at)
+         VALUES ($1, $2, $3, $4, to_timestamp($5 / 1000.0))
+         ON CONFLICT (reservation_id) DO NOTHING`,
+        [order.reservationId, order.userId, order.saleId, order.productId, order.reservedAtMs],
+      );
+      return (res.rowCount ?? 0) > 0 ? 'inserted' : 'duplicate_reservation';
+    } catch (err) {
+      // 23505 = unique_violation; here it can only be the (sale_id, user_id) backstop.
+      if (err instanceof Error && (err as { code?: string }).code === '23505') {
+        return 'duplicate_user';
+      }
+      throw err;
+    }
   }
 
   async countOrders(saleId: string): Promise<number> {

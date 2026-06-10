@@ -1,7 +1,18 @@
 **/node_modules
 **/dist
 **/coverage
+**/.turbo
+.turbo
 .git
 *.log
 .env
+.env.*
 .DS_Store
+# Not needed in any build context
+**/*.test.ts
+**/test
+docs
+tools
+infra
+*.md
+.playwright-mcp

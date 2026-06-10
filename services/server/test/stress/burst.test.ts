@@ -26,13 +26,7 @@ describe('stress: concurrency invariants', () => {
     await rig.seed({ totalStock: STOCK });
 
     const responses = await Promise.all(
-      Array.from({ length: USERS }, (_, i) =>
-        rig.app.inject({
-          method: 'POST',
-          url: '/api/sale/purchase',
-          payload: { userId: `user-${i}` },
-        }),
-      ),
+      Array.from({ length: USERS }, (_, i) => rig.purchase(`user-${i}`)),
     );
 
     const statuses = responses.map((r) => r.json().status as string);
@@ -56,13 +50,7 @@ describe('stress: concurrency invariants', () => {
     await rig.seed({ totalStock: STOCK });
 
     const responses = await Promise.all(
-      Array.from({ length: 1_000 }, () =>
-        rig.app.inject({
-          method: 'POST',
-          url: '/api/sale/purchase',
-          payload: { userId: 'solo' },
-        }),
-      ),
+      Array.from({ length: 1_000 }, () => rig.purchase('solo')),
     );
 
     const statuses = responses.map((r) => r.json().status as string);
@@ -73,8 +61,10 @@ describe('stress: concurrency invariants', () => {
     expect(purchased + already).toBe(1_000);
 
     const k = saleKeys(rig.saleId);
-    // Exactly one unit consumed.
+    // Exactly one unit consumed...
     expect(Number(await rig.redis.get(k.stock))).toBe(STOCK - 1);
     expect(await rig.redis.scard(k.buyers)).toBe(1);
+    // ...and exactly one durable order enqueued.
+    expect(await rig.redis.xlen(k.stream)).toBe(1);
   });
 });

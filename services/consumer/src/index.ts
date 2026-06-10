@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import Redis from 'ioredis';
+import { saleKeys } from '@flashsale/sdk';
 import { OrderStore, type OrderRecord } from './db.js';
 
 /**
@@ -7,7 +8,9 @@ import { OrderStore, type OrderRecord } from './db.js';
  * consumer group. Delivery is at-least-once (unacknowledged entries stay in the
  * group's Pending Entries List and are reclaimed via XAUTOCLAIM after a crash);
  * the idempotent insert makes duplicate delivery a no-op, giving exactly-once
- * effects.
+ * effects. Entries that can never be processed (malformed, or repeatedly
+ * failing) are moved to a dead-letter stream instead of being silently dropped
+ * or looping forever.
  */
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
@@ -16,8 +19,11 @@ const DATABASE_URL =
 const SALE_ID = process.env.SALE_ID ?? 'ss-2026';
 const GROUP = process.env.CONSUMER_GROUP ?? 'order-writers';
 const CONSUMER_NAME = process.env.CONSUMER_NAME ?? hostname();
-const STREAM = `sale:${SALE_ID}:orders`;
-const RECLAIM_IDLE_MS = 30_000;
+const STREAM = saleKeys(SALE_ID).stream;
+const DLQ = `${STREAM}:dlq`;
+const RECLAIM_IDLE_MS = Number(process.env.RECLAIM_IDLE_MS ?? 30_000);
+// After this many failed deliveries an entry is considered poison and dead-lettered.
+const MAX_DELIVERIES = Number(process.env.MAX_DELIVERIES ?? 5);
 
 type StreamEntry = [id: string, fields: string[]];
 
@@ -29,7 +35,7 @@ function parseFields(fields: string[]): Record<string, string> {
   return out;
 }
 
-function toOrder(id: string, fields: string[]): OrderRecord | null {
+function toOrder(fields: string[]): OrderRecord | null {
   const f = parseFields(fields);
   if (!f.user || !f.rid) {
     return null;
@@ -46,6 +52,18 @@ function toOrder(id: string, fields: string[]): OrderRecord | null {
 function log(msg: string, extra?: Record<string, unknown>): void {
   // eslint-disable-next-line no-console
   console.log(JSON.stringify({ ts: new Date().toISOString(), consumer: CONSUMER_NAME, msg, ...extra }));
+}
+
+/** Move an unprocessable entry to the DLQ and ack it so it stops being redelivered. */
+async function deadLetter(
+  redis: Redis,
+  id: string,
+  fields: string[],
+  reason: string,
+): Promise<void> {
+  await redis.xadd(DLQ, '*', 'reason', reason, 'origId', id, ...fields);
+  await redis.xack(STREAM, GROUP, id);
+  log('dead-lettered entry', { id, reason });
 }
 
 async function ensureGroup(redis: Redis): Promise<void> {
@@ -69,38 +87,79 @@ async function processEntries(
   entries: StreamEntry[],
 ): Promise<void> {
   for (const [id, fields] of entries) {
-    const order = toOrder(id, fields);
-    if (order) {
-      const inserted = await store.insertOrder(order);
-      if (!inserted) {
-        log('duplicate order ignored', { rid: order.reservationId });
-      }
-    } else {
-      log('skipping malformed entry', { id });
+    const order = toOrder(fields);
+    if (!order) {
+      // Malformed and will never become valid — dead-letter rather than drop.
+      await deadLetter(redis, id, fields, 'malformed');
+      continue;
+    }
+    const result = await store.insertOrder(order);
+    if (result === 'duplicate_reservation') {
+      log('duplicate order ignored', { rid: order.reservationId });
+    } else if (result === 'duplicate_user') {
+      // The Lua dedup should make this impossible — surface it loudly.
+      log('ANOMALY: second reservation for an already-winning user', {
+        rid: order.reservationId,
+        userId: order.userId,
+      });
     }
     // Ack only after the durable write succeeds, so a crash mid-insert leaves
-    // the entry in the PEL for redelivery.
+    // the entry in the PEL for redelivery. A thrown insert (real DB error)
+    // propagates and is NOT acked — the loop's reclaim will retry it.
     await redis.xack(STREAM, GROUP, id);
+  }
+}
+
+/**
+ * Dead-letter entries that have failed too many times so they stop blocking the
+ * group. XPENDING (extended) exposes the per-entry delivery count.
+ */
+async function dlqPoisonEntries(redis: Redis): Promise<void> {
+  const pending = (await redis.xpending(
+    STREAM,
+    GROUP,
+    'IDLE',
+    RECLAIM_IDLE_MS,
+    '-',
+    '+',
+    100,
+  )) as [id: string, consumer: string, idleMs: number, deliveries: number][];
+
+  for (const [id, , , deliveries] of pending ?? []) {
+    if (deliveries >= MAX_DELIVERIES) {
+      const range = (await redis.xrange(STREAM, id, id)) as StreamEntry[];
+      const fields = range[0]?.[1] ?? [];
+      await deadLetter(redis, id, fields, `max-deliveries(${deliveries})`);
+    }
   }
 }
 
 /** Reclaim entries left pending by a crashed consumer and reprocess them. */
 async function reclaimStalled(store: OrderStore, redis: Redis): Promise<void> {
-  // ioredis returns [nextCursor, entries, deleted]
-  const res = (await redis.xautoclaim(
-    STREAM,
-    GROUP,
-    CONSUMER_NAME,
-    RECLAIM_IDLE_MS,
-    '0',
-    'COUNT',
-    100,
-  )) as [string, StreamEntry[], string[]];
-  const entries = res?.[1] ?? [];
-  if (entries.length > 0) {
-    log('reclaimed stalled entries', { count: entries.length });
-    await processEntries(store, redis, entries);
-  }
+  await dlqPoisonEntries(redis);
+
+  // Drain the whole PEL: XAUTOCLAIM returns a cursor; keep going until it wraps
+  // back to the start sentinel '0-0', otherwise entries past the first COUNT
+  // would starve. (The terminal cursor is the stream id '0-0', NOT '0'.)
+  const START = '0-0';
+  let cursor = START;
+  do {
+    const res = (await redis.xautoclaim(
+      STREAM,
+      GROUP,
+      CONSUMER_NAME,
+      RECLAIM_IDLE_MS,
+      cursor,
+      'COUNT',
+      100,
+    )) as [string, StreamEntry[], string[]];
+    cursor = res?.[0] ?? START;
+    const entries = res?.[1] ?? [];
+    if (entries.length > 0) {
+      log('reclaimed stalled entries', { count: entries.length });
+      await processEntries(store, redis, entries);
+    }
+  } while (cursor !== START);
 }
 
 async function main(): Promise<void> {
@@ -180,8 +239,14 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  // eslint-disable-next-line no-console
-  console.error('Consumer failed:', err);
-  process.exit(1);
-});
+// Exported for unit tests.
+export { parseFields, toOrder, processEntries, reclaimStalled, ensureGroup, STREAM, DLQ, GROUP };
+
+const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+if (isMain) {
+  main().catch((err) => {
+    // eslint-disable-next-line no-console
+    console.error('Consumer failed:', err);
+    process.exit(1);
+  });
+}

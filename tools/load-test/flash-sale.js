@@ -2,13 +2,16 @@ import http from 'k6/http';
 import { check } from 'k6';
 import { Counter } from 'k6/metrics';
 
-// Throughput + latency proof against the full Dockerized stack (Nginx → workers
-// → Redis). Each iteration uses a unique userId, so the number of PURCHASED
-// outcomes is capped at the seeded stock — overselling would show up as more
-// winners than stock, which never happens.
+// Throughput + concurrency-correctness proof. Targets the API workers directly
+// (BASE_URL=http://server:3000) so the edge rate limiter — which would correctly
+// throttle a single-source flood — doesn't cap the test. Each iteration
+// identifies a unique user (session cookie) then attempts one purchase, so the
+// number of PURCHASED outcomes is capped at the seeded stock; overselling would
+// show as more winners than stock, which never happens.
 
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
 const PEAK_VUS = Number(__ENV.PEAK_VUS || 1000);
+const ADMIN_TOKEN = __ENV.ADMIN_TOKEN || '';
 
 const purchased = new Counter('purchased');
 const alreadyPurchased = new Counter('already_purchased');
@@ -32,7 +35,6 @@ export const options = {
     },
   },
   thresholds: {
-    // Only genuine failures count now.
     http_req_failed: ['rate<0.01'],
     checks: ['rate>0.99'],
   },
@@ -40,14 +42,26 @@ export const options = {
 
 export function setup() {
   // Clean slate so winners == stock for this run.
-  http.post(`${BASE_URL}/api/admin/reset`);
+  const res = http.post(`${BASE_URL}/api/admin/reset`, null, {
+    headers: { 'X-Admin-Token': ADMIN_TOKEN },
+  });
+  if (res.status !== 200) {
+    throw new Error(
+      `admin reset failed (status ${res.status}). Run the stack with ADMIN_RESET_ENABLED=true and a matching ADMIN_TOKEN.`,
+    );
+  }
+  const status = http.get(`${BASE_URL}/api/sale/status`).json();
+  return { totalStock: status.totalStock };
 }
 
 export default function () {
   const userId = `k6-${__VU}-${__ITER}`;
-  const res = http.post(`${BASE_URL}/api/sale/purchase`, JSON.stringify({ userId }), {
+  // Identify (sets the session cookie in this VU's jar)...
+  http.post(`${BASE_URL}/api/session`, JSON.stringify({ userId }), {
     headers: { 'Content-Type': 'application/json' },
   });
+  // ...then purchase using that cookie (no body).
+  const res = http.post(`${BASE_URL}/api/sale/purchase`);
 
   let status = '';
   try {
@@ -69,10 +83,21 @@ export default function () {
   });
 }
 
-export function teardown() {
-  const res = http.get(`${BASE_URL}/api/sale/status`);
-  const s = res.json();
-  console.log(
-    `[result] remaining=${s.remaining} totalStock=${s.totalStock} sold=${s.totalStock - s.remaining}`,
-  );
+export function teardown(data) {
+  const s = http.get(`${BASE_URL}/api/sale/status`).json();
+  const sold = s.totalStock - s.remaining;
+  console.log(`[result] remaining=${s.remaining} totalStock=${s.totalStock} sold=${sold}`);
+
+  // Hard invariant: the load far exceeds stock, so the sale must be exactly sold
+  // out — never oversold (remaining < 0) and never short (remaining > 0).
+  const ok = check(s, {
+    'no overselling (remaining >= 0)': (st) => st.remaining >= 0,
+    'fully sold out (remaining === 0)': (st) => st.remaining === 0,
+    'sold exactly the seeded stock': (st) => st.totalStock - st.remaining === data.totalStock,
+  });
+  if (!ok) {
+    throw new Error(
+      `INVARIANT VIOLATED: remaining=${s.remaining} sold=${sold} totalStock=${s.totalStock}`,
+    );
+  }
 }

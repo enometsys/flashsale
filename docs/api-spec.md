@@ -1,8 +1,38 @@
 # API Specification
 
-Base path: `/api`. JSON request and response bodies. Request validation is enforced by Fastify JSON schemas. `userId` is the identity (no authentication, per the project scope).
+Base path: `/api`. JSON request and response bodies. Request validation is enforced by Fastify JSON schemas.
+
+**Identity & auth.** A user identifies via `POST /api/session`, which sets a signed,
+HTTP-only **session cookie**. `POST /api/sale/purchase` and `GET /api/sale/secured`
+derive the `userId` from that cookie — it is never read from the request body or
+query — and return `401 UNAUTHENTICATED` without a valid session. Security headers
+are set by Helmet; CORS is restricted to an allowlist; per-IP **rate limiting**
+(nginx + Fastify) returns `429 RATE_LIMITED` when exceeded.
 
 All responses include `Content-Type: application/json`.
+
+---
+
+## `POST /api/session`
+
+Identify and receive a session cookie. The body is the only place a client asserts
+its identifier; thereafter identity comes from the cookie.
+
+**Request body**
+
+```json
+{ "userId": "alice@example.com" }
+```
+
+`userId` must be 1–320 chars with at least one non-whitespace character.
+
+**Response `200`** — sets `Set-Cookie: session=<jwt>; HttpOnly; SameSite=Lax` (plus `Secure` when `SECURE_COOKIES=true`).
+
+```json
+{ "userId": "alice@example.com" }
+```
+
+**Response `400`** — `{ "status": "INVALID_REQUEST" }` for a missing/blank/over-long identifier.
 
 ---
 
@@ -39,13 +69,8 @@ Returns the current sale lifecycle and advisory stock.
 
 ## `POST /api/sale/purchase`
 
-Attempt to purchase one unit for `userId`. Idempotent per user.
-
-**Request body**
-
-```json
-{ "userId": "alice@example.com" }
-```
+Attempt to purchase one unit. Requires a session cookie; the `userId` is taken from
+it. No request body. Idempotent per user.
 
 **Response** — the HTTP status and `status` field are derived from the Lua return code:
 
@@ -56,8 +81,9 @@ Attempt to purchase one unit for `userId`. Idempotent per user.
 | Stock exhausted | `409` | `SOLD_OUT` | `-1` |
 | Sale has ended | `403` | `SALE_ENDED` | `-2` |
 | Sale not started | `403` | `SALE_NOT_STARTED` | `-3` |
-| Missing/invalid `userId` | `400` | `INVALID_REQUEST` | — |
-| Redis unavailable | `503` | `SERVICE_UNAVAILABLE` | — |
+| No/expired session | `401` | `UNAUTHENTICATED` | — |
+| Rate limit exceeded | `429` | `RATE_LIMITED` | — |
+| Sale not seeded / Redis unavailable | `503` | `SERVICE_UNAVAILABLE` | `-4` / — |
 
 ```json
 { "status": "PURCHASED", "userId": "alice@example.com" }
@@ -67,12 +93,13 @@ Notes:
 
 - `ALREADY_PURCHASED` returns a 2xx because the user already holds the item — the request is retry-safe and idempotent.
 - `SOLD_OUT` returns 409 Conflict (the resource state prevents the action).
+- The window check uses Redis's own clock (`TIME`) inside the Lua script, so it is immune to API-replica clock skew.
 
 ---
 
-## `GET /api/sale/secured?userId=...`
+## `GET /api/sale/secured`
 
-Check whether a user has secured an item. Backed by `SISMEMBER` on the buyers set.
+Check whether the **session's** user has secured an item. Backed by `SISMEMBER` on the buyers set. Requires a session cookie.
 
 **Response `200`**
 
@@ -80,13 +107,13 @@ Check whether a user has secured an item. Backed by `SISMEMBER` on the buyers se
 { "userId": "alice@example.com", "secured": true }
 ```
 
-**Response `400`** — missing `userId` query parameter.
+**Response `401`** — no/expired session.
 
 ---
 
 ## `POST /api/admin/reset` (dev/stress only)
 
-Re-seeds stock and clears the buyers set and order stream so stress runs are repeatable. Available only when `ADMIN_RESET_ENABLED=true`; otherwise returns `404`.
+Re-seeds stock and clears the buyers set and order stream so stress runs are repeatable. Available only when `ADMIN_RESET_ENABLED=true` (otherwise `404`), and requires a matching `X-Admin-Token` header (otherwise `401`).
 
 **Response `200`**
 

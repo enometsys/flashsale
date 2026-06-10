@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fetchStatus, type SaleStatus } from '../api.js';
 
 interface UseSaleStatus {
@@ -8,34 +8,46 @@ interface UseSaleStatus {
   skewMs: number;
 }
 
-/** Polls the sale status on an interval and tracks server/client clock skew. */
+/**
+ * Polls the sale status on an interval and tracks server/client clock skew.
+ * Uses recursive scheduling (not setInterval) so a slow response never lets two
+ * polls overlap, and aborts the in-flight request on unmount.
+ */
 export function useSaleStatus(pollMs = 2000): UseSaleStatus {
   const [status, setStatus] = useState<SaleStatus | null>(null);
   const [error, setError] = useState(false);
-  const skewRef = useRef(0);
+  const [skewMs, setSkewMs] = useState(0);
 
   useEffect(() => {
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
 
     const tick = async (): Promise<void> => {
+      let lifecycle: string | undefined;
       try {
-        const s = await fetchStatus();
+        const s = await fetchStatus(controller.signal);
         if (!active) return;
-        skewRef.current = Date.parse(s.serverTime) - Date.now();
+        lifecycle = s.status;
+        setSkewMs(Date.parse(s.serverTime) - Date.now());
         setStatus(s);
         setError(false);
       } catch {
         if (active) setError(true);
+      } finally {
+        // Slow down once the sale is over — nothing more will change.
+        const next = lifecycle === 'ended' ? Math.max(pollMs, 30_000) : pollMs;
+        if (active) timer = setTimeout(() => void tick(), next);
       }
     };
 
     void tick();
-    const id = setInterval(tick, pollMs);
     return () => {
       active = false;
-      clearInterval(id);
+      controller.abort();
+      if (timer) clearTimeout(timer);
     };
   }, [pollMs]);
 
-  return { status, error, skewMs: skewRef.current };
+  return { status, error, skewMs };
 }

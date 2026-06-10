@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSaleStatus } from './hooks/useSaleStatus.js';
-import { attemptPurchase, checkSecured, type PurchaseResult } from './api.js';
+import {
+  attemptPurchase,
+  checkSecured,
+  createSession,
+  type PurchaseResult,
+} from './api.js';
 
 const FEEDBACK: Record<PurchaseResult, { tone: 'good' | 'bad' | 'warn'; text: string }> = {
   PURCHASED: { tone: 'good', text: '🎉 Success! You secured the item.' },
@@ -9,6 +14,8 @@ const FEEDBACK: Record<PurchaseResult, { tone: 'good' | 'bad' | 'warn'; text: st
   SALE_ENDED: { tone: 'bad', text: 'The sale has ended.' },
   SALE_NOT_STARTED: { tone: 'warn', text: 'The sale has not started yet.' },
   INVALID_REQUEST: { tone: 'bad', text: 'Please enter a valid user identifier.' },
+  UNAUTHENTICATED: { tone: 'bad', text: 'Your session expired — please re-enter your identifier.' },
+  RATE_LIMITED: { tone: 'warn', text: 'Too many attempts — please slow down and try again.' },
   SERVICE_UNAVAILABLE: { tone: 'bad', text: 'Service is busy — please try again.' },
 };
 
@@ -28,52 +35,60 @@ function useCountdown(targetIso: string | undefined, skewMs: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
-export function App(): JSX.Element {
+export function App() {
   const { status, error, skewMs } = useSaleStatus();
   const [userId, setUserId] = useState(() => localStorage.getItem('userId') ?? '');
   const [result, setResult] = useState<PurchaseResult | null>(null);
   const [secured, setSecured] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    localStorage.setItem('userId', userId);
-  }, [userId]);
-
-  // Reflect prior purchases when the user identifier changes.
+  // Reflect prior purchases when the user identifier changes: (re)establish the
+  // session for that identity, then ask the server whether it already won.
   useEffect(() => {
     setResult(null);
-    if (!userId) {
+    const trimmed = userId.trim();
+    if (!trimmed) {
       setSecured(false);
       return;
     }
-    let active = true;
-    checkSecured(userId)
-      .then((r) => active && setSecured(r.secured))
-      .catch(() => active && setSecured(false));
-    return () => {
-      active = false;
-    };
+    localStorage.setItem('userId', trimmed);
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        await createSession(trimmed, controller.signal);
+        setSecured(await checkSecured(controller.signal));
+      } catch {
+        if (!controller.signal.aborted) setSecured(false);
+      }
+    })();
+    return () => controller.abort();
   }, [userId]);
 
-  const countdownTarget = status?.status === 'upcoming' ? status.startTime : status?.endTime;
+  // Countdown only applies to upcoming (→start) and active (→end) sales.
+  const countdownTarget =
+    status?.status === 'upcoming'
+      ? status.startTime
+      : status?.status === 'active'
+        ? status.endTime
+        : undefined;
   const countdownLabel = status?.status === 'upcoming' ? 'Starts in' : 'Ends in';
   const countdown = useCountdown(countdownTarget, skewMs);
 
-  const canBuy = useMemo(
-    () => status?.status === 'active' && userId.trim().length > 0 && !busy && !secured,
-    [status, userId, busy, secured],
-  );
+  const canBuy =
+    status?.status === 'active' && userId.trim().length > 0 && !busy && !secured;
 
   const onBuy = async (): Promise<void> => {
-    if (!userId.trim()) {
+    const trimmed = userId.trim();
+    if (!trimmed) {
       setResult('INVALID_REQUEST');
       return;
     }
     setBusy(true);
     try {
-      const res = await attemptPurchase(userId.trim());
-      setResult(res.status);
-      if (res.status === 'PURCHASED' || res.status === 'ALREADY_PURCHASED') {
+      await createSession(trimmed);
+      const outcome = await attemptPurchase();
+      setResult(outcome);
+      if (outcome === 'PURCHASED' || outcome === 'ALREADY_PURCHASED') {
         setSecured(true);
       }
     } catch {
@@ -84,7 +99,7 @@ export function App(): JSX.Element {
   };
 
   const feedback = result ? FEEDBACK[result] : null;
-  const soldPct = status ? ((status.totalStock - status.remaining) / status.totalStock) * 100 : 0;
+  const remainingPct = status ? (status.remaining / status.totalStock) * 100 : 0;
 
   return (
     <main className="card">
@@ -96,19 +111,27 @@ export function App(): JSX.Element {
         <p className="muted">Product {status?.productId ?? '—'} · one per customer</p>
       </header>
 
+      {!status && !error && (
+        <section className="stats" aria-busy="true">
+          <div className="skeleton" aria-label="Loading sale status" />
+        </section>
+      )}
+
       {status && (
         <section className="stats">
-          <div className="countdown">
-            <span className="muted">{countdownLabel}</span>
-            <strong>{countdown || '—'}</strong>
-          </div>
+          {countdownTarget && (
+            <div className="countdown">
+              <span className="muted">{countdownLabel}</span>
+              <strong>{countdown || '—'}</strong>
+            </div>
+          )}
           <div className="stock">
             <div className="stock-row">
               <span>{status.remaining} left</span>
               <span className="muted">of {status.totalStock}</span>
             </div>
             <div className="bar">
-              <div className="bar-fill" style={{ width: `${Math.min(100, soldPct)}%` }} />
+              <div className="bar-fill" style={{ width: `${Math.max(0, remainingPct)}%` }} />
             </div>
           </div>
         </section>
@@ -121,7 +144,8 @@ export function App(): JSX.Element {
           type="text"
           value={userId}
           placeholder="alice@example.com"
-          autoComplete="off"
+          autoComplete="username"
+          aria-describedby="purchase-feedback"
           onChange={(e) => setUserId(e.target.value)}
         />
         <button className="buy-btn" disabled={!canBuy} onClick={() => void onBuy()}>
@@ -129,8 +153,10 @@ export function App(): JSX.Element {
         </button>
       </section>
 
-      {feedback && <div className={`feedback feedback-${feedback.tone}`}>{feedback.text}</div>}
-      {error && !feedback && <div className="feedback feedback-bad">Cannot reach the server.</div>}
+      <div id="purchase-feedback" role="status" aria-live="polite" aria-atomic="true">
+        {feedback && <div className={`feedback feedback-${feedback.tone}`}>{feedback.text}</div>}
+        {error && !feedback && <div className="feedback feedback-bad">Cannot reach the server.</div>}
+      </div>
     </main>
   );
 }

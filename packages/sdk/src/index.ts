@@ -17,6 +17,7 @@ export const PurchaseLuaCode = {
   SOLD_OUT: -1,
   SALE_ENDED: -2,
   SALE_NOT_STARTED: -3,
+  NOT_SEEDED: -4,
 } as const;
 
 export type PurchaseLuaCode = (typeof PurchaseLuaCode)[keyof typeof PurchaseLuaCode];
@@ -29,6 +30,8 @@ export enum PurchaseResult {
   SALE_ENDED = 'SALE_ENDED',
   SALE_NOT_STARTED = 'SALE_NOT_STARTED',
   INVALID_REQUEST = 'INVALID_REQUEST',
+  UNAUTHENTICATED = 'UNAUTHENTICATED',
+  RATE_LIMITED = 'RATE_LIMITED',
   SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
 }
 
@@ -57,6 +60,9 @@ export function mapLuaCode(code: number): PurchaseOutcome {
       return { result: PurchaseResult.SALE_ENDED, httpStatus: 403 };
     case PurchaseLuaCode.SALE_NOT_STARTED:
       return { result: PurchaseResult.SALE_NOT_STARTED, httpStatus: 403 };
+    case PurchaseLuaCode.NOT_SEEDED:
+      // The sale isn't loaded into Redis — fail closed, same as a missing dependency.
+      return { result: PurchaseResult.SERVICE_UNAVAILABLE, httpStatus: 503 };
     default:
       // Unknown code — treat as a server-side problem rather than silently
       // reporting success.
@@ -64,7 +70,41 @@ export function mapLuaCode(code: number): PurchaseOutcome {
   }
 }
 
+// ---- Redis key layout ----
+
+/** Redis key layout for a single sale. */
+export interface SaleKeys {
+  meta: string;
+  stock: string;
+  buyers: string;
+  stream: string;
+}
+
+/**
+ * Keys for a sale, all wrapped in a `{saleId}` hash tag so the multi-key Lua
+ * script and MULTI/EXEC pipelines land on the same hash slot on Redis Cluster.
+ * Shared by the server and the consumer so the stream key can never drift.
+ */
+export function saleKeys(saleId: string): SaleKeys {
+  const tag = `{${saleId}}`;
+  return {
+    meta: `sale:${tag}:meta`,
+    stock: `sale:${tag}:stock`,
+    buyers: `sale:${tag}:buyers`,
+    stream: `sale:${tag}:orders`,
+  };
+}
+
 // ---- API DTOs ----
+
+/** Body of `POST /api/session` — the self-asserted identifier the user claims. */
+export interface SessionRequest {
+  userId: string;
+}
+
+export interface SessionResponse {
+  userId: string;
+}
 
 export interface SaleStatusResponse {
   saleId: string;
@@ -77,10 +117,6 @@ export interface SaleStatusResponse {
   totalStock: number;
   /** Server clock, so the client can run a trustworthy countdown. */
   serverTime: string; // ISO-8601
-}
-
-export interface PurchaseRequest {
-  userId: string;
 }
 
 export interface PurchaseResponse {

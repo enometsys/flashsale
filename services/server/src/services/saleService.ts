@@ -76,26 +76,21 @@ export class SaleService {
   }
 
   /**
-   * Attempt a purchase. The window check lives inside the Lua script too (not
-   * just here) so there is no time-of-check/time-of-use gap between reading the
-   * status and decrementing stock.
+   * Attempt a purchase. The window read, dedup, decrement, and enqueue all run
+   * inside one atomic Lua script using Redis's own clock and the fresh meta hash
+   * — there is no metadata round-trip on the hot path, no time-of-check/
+   * time-of-use gap, and no dependence on (possibly skewed) API replica clocks.
    */
-  async purchase(userId: string, nowMs: number = Date.now()): Promise<PurchaseOutcome> {
-    const meta = await this.loadMeta();
+  async purchase(userId: string): Promise<PurchaseOutcome> {
     const reservationId = randomUUID();
-
     const code = await this.redis.purchase(
       this.keys.stock,
       this.keys.buyers,
       this.keys.stream,
+      this.keys.meta,
       userId,
-      nowMs,
-      meta.startMs,
-      meta.endMs,
       reservationId,
-      meta.productId,
     );
-
     return mapLuaCode(Number(code));
   }
 

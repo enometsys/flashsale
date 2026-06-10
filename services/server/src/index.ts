@@ -10,6 +10,12 @@ async function main(): Promise<void> {
     redis,
     saleId: env.saleId,
     adminResetEnabled: env.adminResetEnabled,
+    adminToken: env.adminToken,
+    sessionSecret: env.sessionSecret,
+    corsOrigins: env.corsOrigins,
+    trustProxy: env.trustProxy,
+    rateLimit: env.rateLimit,
+    secureCookies: env.secureCookies,
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
   });
 
