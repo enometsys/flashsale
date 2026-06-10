@@ -1,7 +1,7 @@
 import { hostname } from 'node:os';
 import { writeFile } from 'node:fs/promises';
 import Redis from 'ioredis';
-import { saleKeys } from '@flashsale/sdk';
+import { saleKeys } from '@flashsale/contracts';
 import { OrderStore, type OrderRecord } from './db.js';
 
 /**

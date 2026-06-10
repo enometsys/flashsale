@@ -10,7 +10,7 @@ import helmet from '@fastify/helmet';
 import cookie from '@fastify/cookie';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
-import { PurchaseResult } from '@flashsale/sdk';
+import { PurchaseResult } from '@flashsale/contracts';
 import type { PurchaseRedis } from './redis.js';
 import type { RateLimitConfig } from './env.js';
 import { SaleService, SaleNotSeededError } from './services/saleService.js';

@@ -4,7 +4,7 @@ import {
   PurchaseResult,
   type SessionStartRequest,
   type SessionVerifyRequest,
-} from '@flashsale/sdk';
+} from '@flashsale/contracts';
 import type { RateLimitConfig } from '../env.js';
 import type { SaleService } from '../services/saleService.js';
 import type { AuthService } from '../services/authService.js';

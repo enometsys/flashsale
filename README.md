@@ -115,7 +115,7 @@ services/
   server/      # Fastify API + atomic Lua + seed (src/lua/purchase.lua is the core)
   consumer/    # Redis Streams → Postgres persistence worker (idempotent)
 packages/
-  sdk/         # PurchaseResult enum + API DTOs + Lua-code → HTTP mapping (@flashsale/sdk)
+  contracts/   # wire DTOs + PurchaseResult enum + saleKeys Redis-key layout (@flashsale/contracts)
 infra/
   nginx/       # load-balancer config
 test/

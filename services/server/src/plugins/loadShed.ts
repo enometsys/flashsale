@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { PurchaseResult } from '@flashsale/sdk';
+import { PurchaseResult } from '@flashsale/contracts';
 
 /**
  * In-flight load shedding (admission control).

@@ -1,9 +1,9 @@
-// Client-facing API layer. The contract types come straight from @flashsale/sdk
+// Client-facing API layer. The contract types come straight from @flashsale/contracts
 // so the SPA can never drift from the server: a new PurchaseResult, a renamed
 // field, etc. surfaces as a compile error here. Only the enum is pulled in at
 // runtime (to derive the validation set); everything else is type-only.
-import { PurchaseResult as PurchaseResultEnum } from '@flashsale/sdk';
-import type { SaleStatusResponse, SecuredResponse, SaleLifecycle } from '@flashsale/sdk';
+import { PurchaseResult as PurchaseResultEnum } from '@flashsale/contracts';
+import type { SaleStatusResponse, SecuredResponse, SaleLifecycle } from '@flashsale/contracts';
 
 export type { SaleLifecycle, SecuredResponse };
 /** The status payload, named for the SPA. */

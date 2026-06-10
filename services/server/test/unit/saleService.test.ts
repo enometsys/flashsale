@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { PurchaseResult, mapLuaCode, PurchaseLuaCode } from '@flashsale/sdk';
+import { PurchaseResult } from '@flashsale/contracts';
+import { mapLuaCode, PurchaseLuaCode } from '../../src/purchaseMapping.js';
 import { deriveLifecycle } from '../../src/services/saleService.js';
 
 describe('deriveLifecycle', () => {

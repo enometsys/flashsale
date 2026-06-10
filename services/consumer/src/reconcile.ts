@@ -1,5 +1,5 @@
 import Redis from 'ioredis';
-import { saleKeys } from '@flashsale/sdk';
+import { saleKeys } from '@flashsale/contracts';
 import { OrderStore } from './db.js';
 
 /**
