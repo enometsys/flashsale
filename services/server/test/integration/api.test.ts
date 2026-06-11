@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { saleKeys } from '@flashsale/contracts';
 import { seedSale } from '../../src/seed.js';
-import { createRig, TEST_ADMIN_TOKEN, type TestRig } from '../helpers.js';
+import { createRig, redisReachable, TEST_ADMIN_TOKEN, type TestRig } from '../helpers.js';
 
-describe('sale API (integration)', () => {
+// Skip (not fail) when no Redis is reachable, like the burst/rate-limit suites.
+const HAS_REDIS = await redisReachable();
+
+describe.skipIf(!HAS_REDIS)('sale API (integration)', () => {
   let rig: TestRig;
 
   beforeAll(async () => {
@@ -218,6 +221,116 @@ describe('sale API (integration)', () => {
     expect(cleared?.maxAge ?? 0).toBe(0);
   });
 
+  it('enforces the window at exact-ms boundaries by the Redis clock', async () => {
+    // Derive "now" from Redis itself — the same clock purchase.lua reads — so
+    // the assertions are deterministic regardless of host-clock drift, and a
+    // unit regression in the Lua (seconds vs ms, flipped comparison) fails here.
+    const [s, us] = await rig.redis.time();
+    const redisNow = Number(s) * 1000 + Math.floor(Number(us) / 1000);
+
+    // Ended 1ms ago: deterministically SALE_ENDED for a fresh (non-winner) user.
+    await rig.seed({ startMs: redisNow - 10_000, endMs: redisNow - 1 });
+    const late = await rig.purchase('edge-late');
+    expect(late.statusCode).toBe(403);
+    expect(late.json().status).toBe('SALE_ENDED');
+
+    // Starts 5s from now: deterministically SALE_NOT_STARTED.
+    await rig.seed({ startMs: redisNow + 5_000, endMs: redisNow + 60_000 });
+    const early = await rig.purchase('edge-early');
+    expect(early.statusCode).toBe(403);
+    expect(early.json().status).toBe('SALE_NOT_STARTED');
+
+    // Near-boundary success: still inside the window with seconds to spare.
+    await rig.seed({ startMs: redisNow - 10_000, endMs: redisNow + 5_000 });
+    const ok = await rig.purchase('edge-ok');
+    expect(ok.json().status).toBe('PURCHASED');
+  });
+
+  it('rejects a tampered session cookie', async () => {
+    const token = await rig.session('tamper-victim');
+    // Corrupt the signature: flip the final characters.
+    const tampered = token.slice(0, -2) + (token.endsWith('xx') ? 'yy' : 'xx');
+    const res = await rig.app.inject({
+      method: 'POST',
+      url: '/api/sale/purchase',
+      cookies: { session: tampered },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(res.json().status).toBe('UNAUTHENTICATED');
+  });
+
+  it('rejects a cookie signed with a different secret', async () => {
+    const evil = await createRig({ sessionSecret: 'a-completely-different-signing-secret' });
+    try {
+      await evil.seed({ totalStock: 1 });
+      const foreign = await evil.session('imposter');
+      // Same payload shape, wrong key — only the signature differs.
+      const res = await rig.app.inject({
+        method: 'POST',
+        url: '/api/sale/purchase',
+        cookies: { session: foreign },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json().status).toBe('UNAUTHENTICATED');
+    } finally {
+      await evil.cleanup();
+    }
+  });
+
+  it('rejects an expired session', async () => {
+    const expired = rig.app.jwt.sign({ userId: 'long-gone' }, { expiresIn: '-1s' });
+    const res = await rig.app.inject({
+      method: 'POST',
+      url: '/api/sale/purchase',
+      cookies: { session: expired },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(res.json().status).toBe('UNAUTHENTICATED');
+  });
+
+  it('consumes the verification code on success — no replay', async () => {
+    const requested = await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/request',
+      payload: { identifier: 'replayer' },
+    });
+    const { code } = requested.json() as { code: string };
+
+    const first = await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/verify',
+      payload: { identifier: 'replayer', code },
+    });
+    expect(first.statusCode).toBe(200);
+
+    const replay = await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/verify',
+      payload: { identifier: 'replayer', code },
+    });
+    expect(replay.statusCode).toBe(401);
+  });
+
+  it('rejects an expired verification code', async () => {
+    const requested = await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/request',
+      payload: { identifier: 'slowpoke' },
+    });
+    const { code } = requested.json() as { code: string };
+
+    // Simulate the 10-minute TTL elapsing.
+    await rig.redis.pexpire('auth:verify:code:slowpoke', 1);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const res = await rig.app.inject({
+      method: 'POST',
+      url: '/api/session/verify',
+      payload: { identifier: 'slowpoke', code },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
   it('seedSale refuses to overwrite a live sale unless forced', async () => {
     const cfg = {
       saleId: rig.saleId,
@@ -290,7 +403,7 @@ describe('sale API (integration)', () => {
   });
 });
 
-describe('sale API — not seeded (fail closed)', () => {
+describe.skipIf(!HAS_REDIS)('sale API — not seeded (fail closed)', () => {
   let rig: TestRig;
 
   beforeAll(async () => {
@@ -315,7 +428,7 @@ describe('sale API — not seeded (fail closed)', () => {
   });
 });
 
-describe('sale API — admin reset disabled', () => {
+describe.skipIf(!HAS_REDIS)('sale API — admin reset disabled', () => {
   let rig: TestRig;
 
   beforeAll(async () => {

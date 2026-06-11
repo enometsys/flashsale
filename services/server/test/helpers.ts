@@ -45,6 +45,8 @@ interface RigOptions {
   adminResetEnabled?: boolean;
   /** Enable per-IP rate limiting (off by default so floods aren't throttled). */
   rateLimit?: RateLimitConfig | false;
+  /** Override the session-signing secret (for cross-secret rejection tests). */
+  sessionSecret?: string;
 }
 
 /** Spin up an in-process app + Redis client bound to an isolated, random sale id. */
@@ -56,7 +58,7 @@ export async function createRig(opts: RigOptions = {}): Promise<TestRig> {
     saleId,
     adminResetEnabled: opts.adminResetEnabled ?? true,
     adminToken: TEST_ADMIN_TOKEN,
-    sessionSecret: 'test-session-secret',
+    sessionSecret: opts.sessionSecret ?? 'test-session-secret',
     // Rate limiting off by default so the stress test's flood isn't throttled.
     rateLimit: opts.rateLimit ?? false,
     // Reveal verification codes so tests can complete the request→verify flow.
