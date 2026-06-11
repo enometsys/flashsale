@@ -66,12 +66,12 @@ through in [docs/architecture.md](docs/architecture.md)._
 ```lua
 local meta = redis.call('HMGET', metaKey, 'startMs', 'endMs', 'productId')
 if not meta[1] then return -4 end                         -- NOT_SEEDED (fail closed)
+if redis.call('SISMEMBER', buyers, userId) == 1 then
+  return 1                  -- ALREADY_PURCHASED: idempotent even after the window
+end
 local now = redis_now_ms()                                -- from redis.call('TIME'): no replica skew
 if now < tonumber(meta[1]) then return -3 end             -- NOT_STARTED
 if now > tonumber(meta[2]) then return -2 end             -- ENDED
-if redis.call('SISMEMBER', buyers, userId) == 1 then
-  return 1                                                 -- ALREADY_PURCHASED (idempotent)
-end
 if tonumber(redis.call('GET', stockKey) or '0') <= 0 then return -1 end  -- SOLD_OUT
 redis.call('DECR', stockKey)
 redis.call('SADD', buyers, userId)

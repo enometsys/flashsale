@@ -22,7 +22,7 @@ export type PurchaseLuaCode = (typeof PurchaseLuaCode)[keyof typeof PurchaseLuaC
 export interface PurchaseOutcome {
   result: ApiStatus;
   /** HTTP status the server should respond with for this outcome. */
-  httpStatus: number;
+  httpStatus: 200 | 403 | 409 | 503;
 }
 
 /**

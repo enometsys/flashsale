@@ -28,6 +28,8 @@ function mockRedis(over: Partial<Record<string, unknown>> = {}): PurchaseRedis {
     purchase: vi.fn().mockResolvedValue(0),
     sismember: vi.fn().mockResolvedValue(1),
     multi: vi.fn().mockReturnValue(chain),
+    // Redis TIME reply: [seconds, microseconds] — 1500ms, mid-window.
+    time: vi.fn().mockResolvedValue(['1', '500000']),
     ...over,
   } as unknown as PurchaseRedis;
 }
@@ -41,6 +43,15 @@ describe('SaleService', () => {
     expect(status.remaining).toBe(0); // clamped from -3
     expect(status.totalStock).toBe(5);
     expect(status.startTime).toBe(new Date(1000).toISOString());
+  });
+
+  it('getStatus derives the lifecycle clock from Redis TIME when not injected', async () => {
+    const redis = mockRedis(); // time → 1500ms, inside the 1000–2000 window
+    const svc = new SaleService(redis, SALE_ID);
+    const status = await svc.getStatus();
+    expect(redis.time).toHaveBeenCalled();
+    expect(status.status).toBe('active');
+    expect(status.serverTime).toBe(new Date(1_500).toISOString());
   });
 
   it('purchase passes the four keys + userId + reservationId to the Lua command in order', async () => {

@@ -112,7 +112,9 @@ export function buildApp(opts: BuildAppOptions): FastifyInstance {
 
   // Centralised error handling. The only external dependency on the hot path is
   // Redis, so we fail *closed* (503) on infrastructure errors rather than risk
-  // overselling — never the other way around.
+  // overselling — never the other way around. Client mistakes keep their 4xx
+  // (e.g. Fastify's 400 for malformed JSON): masking them as 503 would pollute
+  // 5xx metrics and contradict the documented contract.
   app.setErrorHandler((err: FastifyError, req, reply) => {
     if (err.statusCode === 429) {
       return reply.code(429).send({ status: ApiStatus.RATE_LIMITED });
@@ -122,6 +124,9 @@ export function buildApp(opts: BuildAppOptions): FastifyInstance {
     }
     if (err instanceof SaleNotSeededError) {
       return reply.code(503).send({ status: ApiStatus.SERVICE_UNAVAILABLE });
+    }
+    if (err.statusCode && err.statusCode < 500) {
+      return reply.code(err.statusCode).send({ status: ApiStatus.INVALID_REQUEST });
     }
     req.log.error(err);
     return reply.code(503).send({ status: ApiStatus.SERVICE_UNAVAILABLE });

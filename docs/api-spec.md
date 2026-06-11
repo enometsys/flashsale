@@ -8,7 +8,9 @@ Base path: `/api`. JSON request and response bodies. Request validation is enfor
 cookie**. Issuing a session only after a verified challenge (rather than trusting a
 raw claim) means a single actor can't cheaply mint unlimited identities to drain
 stock; per-IP rate limiting on `request` bounds churn further, and a per-code
-attempt cap blocks brute force. `POST /api/sale/purchase` and `GET /api/sale/secured`
+attempt cap blocks brute force. Identifiers are **canonicalized** (trimmed,
+lowercased) before they become identity, so case variants of one email resolve to
+one buyer. `POST /api/sale/purchase` and `GET /api/sale/secured`
 derive the `userId` from the cookie — it is never read from the request body or
 query — and return `401 UNAUTHENTICATED` without a valid session. Security headers
 are set by Helmet; CORS is restricted to an allowlist; per-IP **rate limiting**
@@ -30,7 +32,8 @@ All responses include `Content-Type: application/json`.
 
 Step 1 of identity. Issues a verification code for `identifier` and "delivers" it
 (mock delivery returns it in the response — see above). Overwrites any outstanding
-code and resets the attempt counter. Rate-limited per IP (5/min when enabled).
+code and starts a fresh attempt budget. Rate-limited per IP (default 5/min when
+enabled; `RATE_LIMIT_REQUEST_MAX`).
 
 **Request body**
 
@@ -56,8 +59,10 @@ code and resets the attempt counter. Rate-limited per IP (5/min when enabled).
 ## `POST /api/session/verify`
 
 Step 2 of identity. Exchanges a code for a session cookie. Enforces a 5-attempt cap
-per code (constant-time comparison) and consumes the code on success. Rate-limited
-per IP (20/min when enabled).
+per (code, client IP) — so a third party can't burn the victim's attempts — plus a
+30-attempt per-code backstop across all IPs, compares in constant time, and
+consumes the code on success. Rate-limited per IP (default 20/min when enabled;
+`RATE_LIMIT_VERIFY_MAX`).
 
 **Request body**
 
@@ -74,6 +79,16 @@ per IP (20/min when enabled).
 **Response `401`** — `{ "status": "UNAUTHENTICATED" }` for a wrong/expired code or once the attempt cap is hit.
 
 **Response `400`** — `{ "status": "INVALID_REQUEST" }` for a malformed body (code must be 6 digits).
+
+---
+
+## `POST /api/session/logout`
+
+Clears the session cookie. Sessions are stateless JWTs, so clearing the cookie is
+the complete logout semantics (there is no server-side session to revoke). No
+request body; no authentication required (clearing an absent cookie is a no-op).
+
+**Response `200`** — `{ "ok": true }` with a `Set-Cookie` that expires the `session` cookie.
 
 ---
 
@@ -111,8 +126,10 @@ Returns the current sale lifecycle and advisory stock.
 ## `POST /api/sale/purchase`
 
 Attempt to purchase one unit. Requires a session cookie; the `userId` is taken from
-it. No request body. Idempotent per user. Rate-limited per IP to 10 requests / 10
-seconds when rate limiting is enabled (on top of the global limit).
+it. No request body. Idempotent per user — an existing winner gets
+`ALREADY_PURCHASED` even after the sale window closes. Rate-limited per IP to a
+default of 10 requests / 10 seconds when rate limiting is enabled
+(`RATE_LIMIT_PURCHASE_MAX`, on top of the global limit).
 
 **Response** — the HTTP status and `status` field are derived from the Lua return code:
 
@@ -168,6 +185,8 @@ Re-seeds stock and clears the buyers set and order stream so stress runs are rep
 
 ## `GET /health`
 
-Liveness/readiness probe used by Nginx and `docker-compose` healthchecks.
+Liveness/readiness probe consumed by the containers' Docker `HEALTHCHECK` (which
+`docker-compose` gates startup ordering on). Nginx itself does not probe it; the
+edge relies on timeouts plus next-upstream retry.
 
 **Response `200`** — `{ "status": "ok" }` when Redis is reachable, otherwise `503`.

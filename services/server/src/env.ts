@@ -7,6 +7,14 @@ const MIN_SESSION_SECRET_BYTES = 32;
 export interface RateLimitConfig {
   max: number;
   timeWindow: string;
+  /**
+   * Tighter per-route caps layered on the hot endpoints (purchase, and the two
+   * identity endpoints — the anti-churn throttles). Defaults are applied at the
+   * route layer and documented in docs/api-spec.md.
+   */
+  purchaseMax?: number;
+  requestCodeMax?: number;
+  verifyMax?: number;
 }
 
 export interface ServerEnv {
@@ -42,11 +50,28 @@ export interface ServerEnv {
    * real provider wired this MUST be false so codes stay secret.
    */
   authRevealCodes: boolean;
+  /** Pino log level for the Fastify logger. */
+  logLevel: string;
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) return fallback;
   return value.toLowerCase() === 'true';
+}
+
+/**
+ * Parse a numeric env var, failing CLOSED on garbage. A typo like
+ * `RATE_LIMIT_MAX=6O` must abort boot, not coerce to `NaN` and silently
+ * disable the protection it configures (NaN comparisons are always false).
+ * Empty string is treated as unset (compose `${VAR:-}` interpolation).
+ */
+function num(name: string, value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`${name} must be a number, got "${value}"`);
+  }
+  return parsed;
 }
 
 /**
@@ -65,7 +90,7 @@ function parseTrustProxy(value: string | undefined): boolean | number {
 
 export function loadServerEnv(env: NodeJS.ProcessEnv = process.env): ServerEnv {
   const isProd = env.NODE_ENV === 'production';
-  const rateMax = Number(env.RATE_LIMIT_MAX ?? 60);
+  const rateMax = num('RATE_LIMIT_MAX', env.RATE_LIMIT_MAX, 60);
   const sessionSecret = env.SESSION_SECRET ?? DEV_SESSION_SECRET;
   if (isProd) {
     if (sessionSecret === DEV_SESSION_SECRET) {
@@ -93,7 +118,7 @@ export function loadServerEnv(env: NodeJS.ProcessEnv = process.env): ServerEnv {
   return {
     redisUrl: env.REDIS_URL ?? 'redis://localhost:6379',
     saleId: env.SALE_ID ?? 'ss-2026',
-    port: Number(env.PORT ?? 3000),
+    port: num('PORT', env.PORT, 3000),
     host: env.HOST ?? '0.0.0.0',
     adminResetEnabled: bool(env.ADMIN_RESET_ENABLED, false),
     adminToken: env.ADMIN_TOKEN ?? '',
@@ -105,8 +130,17 @@ export function loadServerEnv(env: NodeJS.ProcessEnv = process.env): ServerEnv {
     authRevealCodes: bool(env.AUTH_REVEAL_CODES, !isProd),
     // max <= 0 disables rate limiting.
     rateLimit:
-      rateMax > 0 ? { max: rateMax, timeWindow: env.RATE_LIMIT_WINDOW ?? '1 minute' } : false,
+      rateMax > 0
+        ? {
+            max: rateMax,
+            timeWindow: env.RATE_LIMIT_WINDOW ?? '1 minute',
+            purchaseMax: num('RATE_LIMIT_PURCHASE_MAX', env.RATE_LIMIT_PURCHASE_MAX, 10),
+            requestCodeMax: num('RATE_LIMIT_REQUEST_MAX', env.RATE_LIMIT_REQUEST_MAX, 5),
+            verifyMax: num('RATE_LIMIT_VERIFY_MAX', env.RATE_LIMIT_VERIFY_MAX, 20),
+          }
+        : false,
     // 0 disables load shedding (default off; set per-worker capacity in prod).
-    maxInflight: Number(env.MAX_INFLIGHT ?? 0),
+    maxInflight: num('MAX_INFLIGHT', env.MAX_INFLIGHT, 0),
+    logLevel: env.LOG_LEVEL ?? 'info',
   };
 }

@@ -67,14 +67,19 @@ export async function createRig(opts: RigOptions = {}): Promise<TestRig> {
 
   const seed = async (cfg: Partial<SeedConfig>): Promise<void> => {
     const now = Date.now();
-    await seedSale(redis, {
-      saleId,
-      productId: 'p1',
-      totalStock: 3,
-      startMs: now - 1_000,
-      endMs: now + 3_600_000,
-      ...cfg,
-    });
+    // force: tests re-seed mid-sale constantly; the live-sale guard is for ops.
+    await seedSale(
+      redis,
+      {
+        saleId,
+        productId: 'p1',
+        totalStock: 3,
+        startMs: now - 1_000,
+        endMs: now + 3_600_000,
+        ...cfg,
+      },
+      { force: true, warn: () => {} },
+    );
   };
 
   const session = async (userId: string): Promise<string> => {

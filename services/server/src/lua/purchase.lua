@@ -33,6 +33,15 @@ local startMs = tonumber(meta[1])
 local endMs = tonumber(meta[2])
 local productId = meta[3]
 
+-- One item per user — checked BEFORE the window so an existing winner gets the
+-- same idempotent ALREADY_PURCHASED on a retry even if the sale has since
+-- ended (e.g. a reply dropped at endMs-50ms, retried after the boundary).
+-- A winner can never decrement again regardless of ordering; this only fixes
+-- the retry's response code.
+if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
+  return 1
+end
+
 local t = redis.call('TIME')
 local now = (tonumber(t[1]) * 1000) + math.floor(tonumber(t[2]) / 1000)
 
@@ -41,12 +50,6 @@ if now < startMs then
 end
 if now > endMs then
   return -2
-end
-
--- One item per user: if they already won, this is an idempotent success and we
--- must NOT decrement again.
-if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
-  return 1
 end
 
 local stock = tonumber(redis.call('GET', KEYS[1]) or '0')

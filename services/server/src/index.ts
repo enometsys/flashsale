@@ -2,6 +2,9 @@ import { buildApp } from './app.js';
 import { createRedis } from './redis.js';
 import { loadServerEnv } from './env.js';
 
+/** Hard ceiling on graceful shutdown before the process force-exits. */
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
 async function main(): Promise<void> {
   const env = loadServerEnv();
   const redis = createRedis(env.redisUrl);
@@ -18,17 +21,30 @@ async function main(): Promise<void> {
     maxInflight: env.maxInflight,
     secureCookies: env.secureCookies,
     authRevealCodes: env.authRevealCodes,
-    logger: { level: process.env.LOG_LEVEL ?? 'info' },
+    logger: { level: env.logLevel },
+  });
+
+  // Tie the Redis client's lifecycle to the app's: `app.close()` drains in-flight
+  // requests first (forceCloseConnections: 'idle'), then this hook closes the
+  // connection — nothing can race a request against a closing client. Registered
+  // here rather than in buildApp because tests own their clients (helpers.ts
+  // quits the same client in cleanup; a buildApp hook would double-quit).
+  app.addHook('onClose', async () => {
+    await redis.quit().catch(() => redis.disconnect());
   });
 
   const shutdown = async (signal: string): Promise<void> => {
     app.log.info({ signal }, 'shutting down');
+    // A hung close (stuck connection, dead Redis) must not block SIGTERM forever.
+    const force = setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS);
+    force.unref();
     await app.close();
-    await redis.quit();
     process.exit(0);
   };
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  process.on('SIGINT', () => void shutdown('SIGINT'));
+  // `once` so a second signal can't re-enter shutdown concurrently — with the
+  // listener consumed, Node's default handler terminates immediately instead.
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  process.once('SIGINT', () => void shutdown('SIGINT'));
 
   await app.listen({ port: env.port, host: env.host });
 }
