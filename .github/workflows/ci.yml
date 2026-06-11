@@ -17,17 +17,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22]
+        node: [22, 24]
 
     services:
       redis:
-        image: redis:7.4-alpine
+        image: redis:8.4-alpine
         ports: ['6379:6379']
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 3s --health-retries 5
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: flashsale
           POSTGRES_PASSWORD: flashsale
@@ -47,12 +47,12 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      # The committed lockfile is generated on macOS, and npm's optional-dependency
-      # bug (npm/cli#4828) means BOTH `npm ci` and a lockfile-constrained `npm install`
-      # reproduce that mac-only tree — omitting the Linux rollup native binary
-      # (@rollup/rollup-linux-x64-gnu) that Vitest needs. Resolve fresh (no lockfile)
-      # so npm installs the runner's platform binary — same approach as apps/web/Dockerfile.
-      - run: rm -f package-lock.json && npm install --no-audit --no-fund
+      # The lockfile was regenerated from scratch (no node_modules present), which
+      # records EVERY platform's optional native bindings (@rolldown/binding-*,
+      # @esbuild/*) — sidestepping npm/cli#4828, where an incrementally-updated
+      # mac lockfile omitted Linux binaries. `npm ci` therefore installs the
+      # pinned tree the repo was developed against, on any platform.
+      - run: npm ci --no-audit --no-fund
       - name: Lint
         run: npm run lint
       - name: Format check

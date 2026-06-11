@@ -1,7 +1,7 @@
 # Multi-stage build. Build context is the repo root (see docker-compose.yml) so
 # the workspace and @flashsale/contracts are available. Pin base images by @sha256 in
 # CI for full reproducibility.
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
 # Copy only manifests first so `npm ci` is cached until dependencies change.
@@ -13,7 +13,7 @@ COPY apps/web/package.json apps/web/
 # Production deps only (tsx is a prod dep and is the runtime loader).
 RUN npm ci --omit=dev
 
-FROM node:22-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 

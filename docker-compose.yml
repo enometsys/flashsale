@@ -15,7 +15,7 @@
 # (Renovate/Dependabot) for fully reproducible, supply-chain-safe builds.
 services:
   redis:
-    image: redis:7.4-alpine
+    image: redis:8.4-alpine
     # AOF persistence so unacked stream entries survive a restart — the stream is
     # the durability bridge between "stock taken" and "order persisted".
     command: ['redis-server', '--appendonly', 'yes', '--appendfsync', 'everysec']
@@ -38,7 +38,7 @@ services:
           memory: 512M
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-flashsale}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flashsale}
@@ -47,7 +47,10 @@ services:
     ports:
       - '127.0.0.1:5432:5432'
     volumes:
-      - pg_data:/var/lib/postgresql/data
+      # postgres:18 moved PGDATA under /var/lib/postgresql/<major>; mounting the
+      # parent (not .../data) is the 18+ convention. A volume initialized by
+      # <=16 must be wiped first: docker compose down -v.
+      - pg_data:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-flashsale}']
       interval: 5s
@@ -168,7 +171,7 @@ services:
       retries: 5
 
   nginx:
-    image: nginx:1.27-alpine
+    image: nginx:1.30-alpine
     volumes:
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
@@ -187,7 +190,7 @@ services:
   #   ADMIN_RESET_ENABLED=true RATE_LIMIT_MAX=0 \
   #     docker compose --profile stress run --rm k6 run /scripts/flash-sale.js
   k6:
-    image: grafana/k6:0.54.0
+    image: grafana/k6:1.5.0
     profiles: ['stress']
     volumes:
       - ./test/load:/scripts:ro

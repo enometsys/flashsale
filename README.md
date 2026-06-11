@@ -97,6 +97,7 @@ return 0                                                   -- SUCCESS
 | **In-flight load shedding (`MAX_INFLIGHT`)**   | Bounds a worker's total concurrency (not just per-IP rate); over the cap it fails fast with `503 BUSY` before the hot path, so a herd spread over many IPs can't collapse the event loop                                                                                                                                                 | Sheds whole requests rather than queuing them; a virtual waiting room is the gentler (future) alternative                                                                                                                        |
 | **Window check via Redis `TIME` inside Lua**   | No dependence on (possibly skewed) API replica clocks; no time-of-check/time-of-use gap                                                                                                                                                                                                                                                  | Relies on Redis 7+ effects replication to stay deterministic                                                                                                                                                                     |
 | **Fail closed on Redis errors (503)**          | Never risk overselling via a DB fallback                                                                                                                                                                                                                                                                                                 | Availability dips if Redis is down; answer is Redis HA (Sentinel/Cluster)                                                                                                                                                        |
+| **ioredis over node-redis**                    | `defineCommand` gives first-class atomic Lua (auto `EVALSHA` with `EVAL` fallback) in one typed call — the cleanest fit for a Lua-centric hot path                                                                                                                                                                                       | redis.io now marks ioredis deprecated in favor of node-redis; it remains widely used and maintained for this scope, and node-redis v5's `scripts` option is the documented migration path                                        |
 
 ### Implemented vs. conceptual
 
@@ -129,7 +130,10 @@ docker-compose.yml  # full-stack orchestration
 ## Prerequisites
 
 - **Docker** (for the one-command full stack), or
-- **Node.js ≥ 20** + a local Redis/Postgres for the dev workflow.
+- **Node.js ≥ 22** + a local Redis/Postgres for the dev workflow.
+
+> Upgrading an existing checkout? The Postgres image moved to 18, whose data
+> layout differs — wipe old volumes once with `docker compose down -v`.
 
 ## Quick start — full stack (Docker)
 

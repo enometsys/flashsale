@@ -1,6 +1,9 @@
 // Flat ESLint config for the monorepo. Type-aware TS rules everywhere, plus
 // React hooks + a11y rules for the SPA. Prettier owns formatting, so
 // eslint-config-prettier disables any stylistic rules that would conflict.
+//
+// ESLint is held at 9.x deliberately: eslint-plugin-jsx-a11y peer-caps at ^9,
+// so a 10.x bump fails resolution. Revisit when its peer range includes 10.
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
