@@ -1,6 +1,8 @@
 import Redis from 'ioredis';
 import { saleKeys } from '@flashsale/contracts';
 import { isMainModule } from '@flashsale/contracts/node';
+import { loadConsumerEnv } from './env.js';
+import { createLogger } from './logger.js';
 import { OrderStore } from './db.js';
 
 /**
@@ -59,23 +61,17 @@ export async function reconcile(
   };
 }
 
-function log(report: ReconcileReport): void {
-  // eslint-disable-next-line no-console
-  console.log(JSON.stringify({ ts: new Date().toISOString(), msg: 'reconcile', ...report }));
-}
-
 if (isMainModule(import.meta.url)) {
-  const redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
-  const store = new OrderStore(
-    process.env.DATABASE_URL ?? 'postgres://flashsale:flashsale@localhost:5432/flashsale',
-  );
-  const saleId = process.env.SALE_ID ?? 'ss-2026';
+  const env = loadConsumerEnv();
+  const log = createLogger('reconcile', env.logLevel);
+  const redis = new Redis(env.redisUrl);
+  const store = new OrderStore(env.databaseUrl);
 
   store
     .init()
-    .then(() => reconcile(redis, store, saleId))
+    .then(() => reconcile(redis, store, env.saleId))
     .then(async (report) => {
-      log(report);
+      log[report.anomaly ? 'error' : 'info'](report, 'reconcile');
       await redis.quit();
       await store.close();
       // Non-zero exit on a true anomaly so a cron/CI invocation can alert.

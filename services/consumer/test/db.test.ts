@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OrderStore } from '../src/db.js';
+import { DATABASE_URL, pgReachable } from './helpers.js';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://flashsale:flashsale@localhost:5432/flashsale';
+// Skip (not fail) when no Postgres is reachable (`npm run infra:up`).
+const HAS_PG = await pgReachable();
 
-describe('OrderStore (real Postgres)', () => {
+describe.skipIf(!HAS_PG)('OrderStore (real Postgres)', () => {
   let store: OrderStore;
   const saleId = `ctest-${randomUUID()}`;
 

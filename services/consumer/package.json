@@ -8,12 +8,14 @@
     "typecheck": "tsc --noEmit",
     "start": "node --import tsx src/index.ts",
     "reconcile": "node --import tsx src/reconcile.ts",
+    "replay-dlq": "node --import tsx src/replay-dlq.ts",
     "test": "vitest run"
   },
   "dependencies": {
     "@flashsale/contracts": "*",
     "ioredis": "^5.4.2",
     "pg": "^8.13.1",
+    "pino": "^10.3.1",
     "tsx": "^4.19.2"
   },
   "devDependencies": {

@@ -27,6 +27,17 @@ export enum ApiStatus {
   SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
 }
 
+/**
+ * Local-dev connection/config defaults shared by the server, consumer, and
+ * reconcile CLIs so the strings can't drift across services. Deployments
+ * always override these via env (docker-compose sets every one explicitly).
+ */
+export const DEFAULTS = {
+  saleId: 'ss-2026',
+  redisUrl: 'redis://localhost:6379',
+  databaseUrl: 'postgres://flashsale:flashsale@localhost:5432/flashsale',
+} as const;
+
 // ---- Redis key layout ----
 
 /** Redis key layout for a single sale. */
