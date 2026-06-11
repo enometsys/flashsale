@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRig, redisReachable, type TestRig } from '../helpers.js';
-import { saleKeys } from '../../src/keys.js';
+import { saleKeys } from '@flashsale/contracts';
 
 const HAS_REDIS = await redisReachable();
 

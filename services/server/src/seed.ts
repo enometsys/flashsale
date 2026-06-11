@@ -1,6 +1,7 @@
 import type Redis from 'ioredis';
+import { saleKeys } from '@flashsale/contracts';
+import { isMainModule } from '@flashsale/contracts/node';
 import { createRedis } from './redis.js';
-import { saleKeys } from './keys.js';
 
 export interface SeedConfig {
   saleId: string;
@@ -58,8 +59,7 @@ export async function seedSale(redis: Redis, cfg: SeedConfig): Promise<void> {
 }
 
 // CLI entrypoint: `npm run seed`
-const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   const redis = createRedis(process.env.REDIS_URL ?? 'redis://localhost:6379');
   const cfg = resolveSeedConfig();
   seedSale(redis, cfg)

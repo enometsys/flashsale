@@ -1,5 +1,6 @@
 import Redis from 'ioredis';
 import { saleKeys } from '@flashsale/contracts';
+import { isMainModule } from '@flashsale/contracts/node';
 import { OrderStore } from './db.js';
 
 /**
@@ -63,8 +64,7 @@ function log(report: ReconcileReport): void {
   console.log(JSON.stringify({ ts: new Date().toISOString(), msg: 'reconcile', ...report }));
 }
 
-const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   const redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
   const store = new OrderStore(
     process.env.DATABASE_URL ?? 'postgres://flashsale:flashsale@localhost:5432/flashsale',

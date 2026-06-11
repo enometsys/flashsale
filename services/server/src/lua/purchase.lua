@@ -62,6 +62,10 @@ end
 -- consumer has not yet persisted. Retention is owned by the consumer / ops.
 redis.call('DECR', KEYS[1])
 redis.call('SADD', KEYS[2], ARGV[1])
+-- Field names are the producer half of the stream contract: the consumer parses
+-- them via STREAM_FIELDS in @flashsale/contracts, and its end-to-end
+-- field-contract test EVALs this script to pin the two sides together. Renaming
+-- a field here without updating that constant fails the test, not production.
 redis.call('XADD', KEYS[3], '*',
   'user', ARGV[1],
   'rid', ARGV[2],

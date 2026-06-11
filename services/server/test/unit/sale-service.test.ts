@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PurchaseResult } from '@flashsale/contracts';
+import { ApiStatus } from '@flashsale/contracts';
 import { mapLuaCode, PurchaseLuaCode } from '../../src/purchase-mapping.js';
 import { deriveLifecycle } from '../../src/services/sale-service.js';
 
@@ -31,21 +31,21 @@ describe('deriveLifecycle', () => {
 describe('mapLuaCode', () => {
   it('maps SUCCESS to PURCHASED 200', () => {
     expect(mapLuaCode(PurchaseLuaCode.SUCCESS)).toEqual({
-      result: PurchaseResult.PURCHASED,
+      result: ApiStatus.PURCHASED,
       httpStatus: 200,
     });
   });
 
   it('maps ALREADY_PURCHASED to 200 (idempotent)', () => {
     expect(mapLuaCode(PurchaseLuaCode.ALREADY_PURCHASED)).toEqual({
-      result: PurchaseResult.ALREADY_PURCHASED,
+      result: ApiStatus.ALREADY_PURCHASED,
       httpStatus: 200,
     });
   });
 
   it('maps SOLD_OUT to 409', () => {
     expect(mapLuaCode(PurchaseLuaCode.SOLD_OUT)).toEqual({
-      result: PurchaseResult.SOLD_OUT,
+      result: ApiStatus.SOLD_OUT,
       httpStatus: 409,
     });
   });
@@ -57,7 +57,7 @@ describe('mapLuaCode', () => {
 
   it('maps unknown codes to 503', () => {
     expect(mapLuaCode(99)).toEqual({
-      result: PurchaseResult.SERVICE_UNAVAILABLE,
+      result: ApiStatus.SERVICE_UNAVAILABLE,
       httpStatus: 503,
     });
   });

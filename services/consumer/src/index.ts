@@ -1,7 +1,8 @@
 import { hostname } from 'node:os';
 import { writeFile } from 'node:fs/promises';
 import Redis from 'ioredis';
-import { saleKeys } from '@flashsale/contracts';
+import { saleKeys, STREAM_FIELDS } from '@flashsale/contracts';
+import { isMainModule } from '@flashsale/contracts/node';
 import { OrderStore, type OrderRecord } from './db.js';
 
 /**
@@ -41,15 +42,17 @@ function parseFields(fields: string[]): Record<string, string> {
 
 function toOrder(fields: string[]): OrderRecord | null {
   const f = parseFields(fields);
-  if (!f.user || !f.rid) {
+  const user = f[STREAM_FIELDS.user];
+  const rid = f[STREAM_FIELDS.rid];
+  if (!user || !rid) {
     return null;
   }
   return {
-    reservationId: f.rid,
-    userId: f.user,
+    reservationId: rid,
+    userId: user,
     saleId: SALE_ID,
-    productId: f.product ?? '',
-    reservedAtMs: Number(f.ts ?? Date.now()),
+    productId: f[STREAM_FIELDS.product] ?? '',
+    reservedAtMs: Number(f[STREAM_FIELDS.ts] ?? Date.now()),
   };
 }
 
@@ -256,8 +259,7 @@ async function main(): Promise<void> {
 // Exported for unit tests.
 export { parseFields, toOrder, processEntries, reclaimStalled, ensureGroup, STREAM, DLQ, GROUP };
 
-const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     // eslint-disable-next-line no-console
     console.error('Consumer failed:', err);

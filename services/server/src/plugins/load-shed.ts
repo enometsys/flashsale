@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { PurchaseResult } from '@flashsale/contracts';
+import { ApiStatus } from '@flashsale/contracts';
 
 /**
  * In-flight load shedding (admission control).
@@ -33,7 +33,7 @@ export function registerLoadShedding(app: FastifyInstance, maxInflight: number):
     if (req.url === '/health') return;
     if (inflight >= maxInflight) {
       reply.header('retry-after', '1').code(503);
-      return reply.send({ status: PurchaseResult.BUSY });
+      return reply.send({ status: ApiStatus.BUSY });
     }
     inflight++;
     admitted.add(req);

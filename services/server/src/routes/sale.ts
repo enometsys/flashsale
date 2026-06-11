@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
-  PurchaseResult,
+  ApiStatus,
   type SessionStartRequest,
   type SessionVerifyRequest,
 } from '@flashsale/contracts';
@@ -82,7 +82,7 @@ export function registerSaleRoutes(app: FastifyInstance, opts: SaleRouteOptions)
       const userId = req.body.identifier.trim();
       const ok = await auth.verifyCode(userId, req.body.code);
       if (!ok) {
-        return reply.code(401).send({ status: PurchaseResult.UNAUTHENTICATED });
+        return reply.code(401).send({ status: ApiStatus.UNAUTHENTICATED });
       }
       const token = await reply.jwtSign({ userId }, { expiresIn: SESSION_MAX_AGE_S });
       reply.setCookie('session', token, {
@@ -120,12 +120,10 @@ export function registerSaleRoutes(app: FastifyInstance, opts: SaleRouteOptions)
       // Require a non-empty shared secret via header, compared in constant time.
       const provided = req.headers['x-admin-token'];
       if (!adminToken || typeof provided !== 'string' || !safeEqual(provided, adminToken)) {
-        return reply.code(401).send({ status: PurchaseResult.UNAUTHENTICATED });
+        return reply.code(401).send({ status: ApiStatus.UNAUTHENTICATED });
       }
       const { totalStock } = await service.reset();
       return { ok: true, totalStock };
     });
   }
 }
-
-export { PurchaseResult };

@@ -1,15 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useSaleStatus } from './hooks/use-sale-status.js';
 import { formatCountdown } from './countdown.js';
-import {
-  attemptPurchase,
-  fetchSecured,
-  requestCode,
-  verifyCode,
-  type PurchaseResult,
-} from './api.js';
+import { attemptPurchase, fetchSecured, requestCode, verifyCode, type ApiStatus } from './api.js';
 
-const FEEDBACK: Record<PurchaseResult, { tone: 'good' | 'bad' | 'warn'; text: string }> = {
+const FEEDBACK: Record<ApiStatus, { tone: 'good' | 'bad' | 'warn'; text: string }> = {
   PURCHASED: { tone: 'good', text: '🎉 Success! You secured the item.' },
   ALREADY_PURCHASED: { tone: 'good', text: '✅ You already secured this item.' },
   SOLD_OUT: { tone: 'bad', text: '😔 Sold out — all stock has been claimed.' },
@@ -56,7 +50,7 @@ export function App() {
   const [code, setCode] = useState('');
   const [devCode, setDevCode] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [result, setResult] = useState<PurchaseResult | null>(null);
+  const [result, setResult] = useState<ApiStatus | null>(null);
   const [secured, setSecured] = useState(false);
   const [busy, setBusy] = useState(false);
 

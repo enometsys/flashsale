@@ -10,7 +10,7 @@ import helmet from '@fastify/helmet';
 import cookie from '@fastify/cookie';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
-import { PurchaseResult } from '@flashsale/contracts';
+import { ApiStatus } from '@flashsale/contracts';
 import type { PurchaseRedis } from './redis.js';
 import type { RateLimitConfig } from './env.js';
 import { SaleService, SaleNotSeededError } from './services/sale-service.js';
@@ -106,7 +106,7 @@ export function buildApp(opts: BuildAppOptions): FastifyInstance {
     try {
       await req.jwtVerify();
     } catch {
-      return reply.code(401).send({ status: PurchaseResult.UNAUTHENTICATED });
+      return reply.code(401).send({ status: ApiStatus.UNAUTHENTICATED });
     }
   });
 
@@ -115,16 +115,16 @@ export function buildApp(opts: BuildAppOptions): FastifyInstance {
   // overselling — never the other way around.
   app.setErrorHandler((err: FastifyError, req, reply) => {
     if (err.statusCode === 429) {
-      return reply.code(429).send({ status: PurchaseResult.RATE_LIMITED });
+      return reply.code(429).send({ status: ApiStatus.RATE_LIMITED });
     }
     if (err.validation) {
-      return reply.code(400).send({ status: PurchaseResult.INVALID_REQUEST });
+      return reply.code(400).send({ status: ApiStatus.INVALID_REQUEST });
     }
     if (err instanceof SaleNotSeededError) {
-      return reply.code(503).send({ status: PurchaseResult.SERVICE_UNAVAILABLE });
+      return reply.code(503).send({ status: ApiStatus.SERVICE_UNAVAILABLE });
     }
     req.log.error(err);
-    return reply.code(503).send({ status: PurchaseResult.SERVICE_UNAVAILABLE });
+    return reply.code(503).send({ status: ApiStatus.SERVICE_UNAVAILABLE });
   });
 
   app.get('/health', async (_req, reply) => {

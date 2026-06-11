@@ -8,8 +8,12 @@
 /** Lifecycle of the sale, derived from the current time vs the configured window. */
 export type SaleLifecycle = 'upcoming' | 'active' | 'ended';
 
-/** Outcome strings surfaced to API clients (stable, UI-facing). */
-export enum PurchaseResult {
+/**
+ * Status strings surfaced to API clients (stable, UI-facing). Purchase outcomes
+ * plus the transport-level statuses (auth, rate limiting, load shedding, errors)
+ * shared by every endpoint.
+ */
+export enum ApiStatus {
   PURCHASED = 'PURCHASED',
   ALREADY_PURCHASED = 'ALREADY_PURCHASED',
   SOLD_OUT = 'SOLD_OUT',
@@ -47,6 +51,20 @@ export function saleKeys(saleId: string): SaleKeys {
     stream: `sale:${tag}:orders`,
   };
 }
+
+/**
+ * Field names of an order entry on the `sale:{id}:orders` stream — the wire
+ * contract between the producer (`purchase.lua`, which XADDs them) and the
+ * consumer (`toOrder`, which parses them). The Lua script can't import this
+ * constant, so the consumer's end-to-end field-contract test is what pins the
+ * producer side to these names.
+ */
+export const STREAM_FIELDS = {
+  user: 'user',
+  rid: 'rid',
+  ts: 'ts',
+  product: 'product',
+} as const;
 
 // ---- API DTOs ----
 
@@ -95,7 +113,7 @@ export interface SaleStatusResponse {
 }
 
 export interface PurchaseResponse {
-  status: PurchaseResult;
+  status: ApiStatus;
   userId: string;
 }
 

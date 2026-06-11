@@ -1,10 +1,10 @@
-import { PurchaseResult } from '@flashsale/contracts';
+import { ApiStatus } from '@flashsale/contracts';
 
 /**
  * Server-internal mapping between the atomic `purchase.lua` return codes and the
- * client-facing {@link PurchaseResult} + HTTP status. This lives in the server
+ * client-facing {@link ApiStatus} + HTTP status. This lives in the server
  * (not the shared contracts package) because only the server runs the Lua script
- * and knows its numeric codes — clients only ever see the string `PurchaseResult`.
+ * and knows its numeric codes — clients only ever see the string `ApiStatus`.
  */
 
 /** Integer codes returned by `purchase.lua`. */
@@ -20,7 +20,7 @@ export const PurchaseLuaCode = {
 export type PurchaseLuaCode = (typeof PurchaseLuaCode)[keyof typeof PurchaseLuaCode];
 
 export interface PurchaseOutcome {
-  result: PurchaseResult;
+  result: ApiStatus;
   /** HTTP status the server should respond with for this outcome. */
   httpStatus: number;
 }
@@ -35,21 +35,21 @@ export interface PurchaseOutcome {
 export function mapLuaCode(code: number): PurchaseOutcome {
   switch (code) {
     case PurchaseLuaCode.SUCCESS:
-      return { result: PurchaseResult.PURCHASED, httpStatus: 200 };
+      return { result: ApiStatus.PURCHASED, httpStatus: 200 };
     case PurchaseLuaCode.ALREADY_PURCHASED:
-      return { result: PurchaseResult.ALREADY_PURCHASED, httpStatus: 200 };
+      return { result: ApiStatus.ALREADY_PURCHASED, httpStatus: 200 };
     case PurchaseLuaCode.SOLD_OUT:
-      return { result: PurchaseResult.SOLD_OUT, httpStatus: 409 };
+      return { result: ApiStatus.SOLD_OUT, httpStatus: 409 };
     case PurchaseLuaCode.SALE_ENDED:
-      return { result: PurchaseResult.SALE_ENDED, httpStatus: 403 };
+      return { result: ApiStatus.SALE_ENDED, httpStatus: 403 };
     case PurchaseLuaCode.SALE_NOT_STARTED:
-      return { result: PurchaseResult.SALE_NOT_STARTED, httpStatus: 403 };
+      return { result: ApiStatus.SALE_NOT_STARTED, httpStatus: 403 };
     case PurchaseLuaCode.NOT_SEEDED:
       // The sale isn't loaded into Redis — fail closed, same as a missing dependency.
-      return { result: PurchaseResult.SERVICE_UNAVAILABLE, httpStatus: 503 };
+      return { result: ApiStatus.SERVICE_UNAVAILABLE, httpStatus: 503 };
     default:
       // Unknown code — treat as a server-side problem rather than silently
       // reporting success.
-      return { result: PurchaseResult.SERVICE_UNAVAILABLE, httpStatus: 503 };
+      return { result: ApiStatus.SERVICE_UNAVAILABLE, httpStatus: 503 };
   }
 }

@@ -3,7 +3,7 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { createRedis, type PurchaseRedis } from '../src/redis.js';
 import { seedSale, type SeedConfig } from '../src/seed.js';
 import { buildApp } from '../src/app.js';
-import { saleKeys } from '../src/keys.js';
+import { saleKeys } from '@flashsale/contracts';
 import type { RateLimitConfig } from '../src/env.js';
 
 export const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';

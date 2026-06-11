@@ -1,18 +1,18 @@
 // Client-facing API layer. The contract types come straight from @flashsale/contracts
-// so the SPA can never drift from the server: a new PurchaseResult, a renamed
+// so the SPA can never drift from the server: a new ApiStatus, a renamed
 // field, etc. surfaces as a compile error here. Only the enum is pulled in at
 // runtime (to derive the validation set); everything else is type-only.
-import { PurchaseResult as PurchaseResultEnum } from '@flashsale/contracts';
+import { ApiStatus as ApiStatusEnum } from '@flashsale/contracts';
 import type { SaleStatusResponse, SecuredResponse, SaleLifecycle } from '@flashsale/contracts';
 
 export type { SaleLifecycle, SecuredResponse };
 /** The status payload, named for the SPA. */
 export type SaleStatus = SaleStatusResponse;
-/** String-literal union of the SDK's PurchaseResult values (stays in sync with it). */
-export type PurchaseResult = `${PurchaseResultEnum}`;
+/** String-literal union of the SDK's ApiStatus values (stays in sync with it). */
+export type ApiStatus = `${ApiStatusEnum}`;
 
 // Runtime allow-list derived from the enum, so a new code can't be forgotten.
-const PURCHASE_RESULTS = new Set<string>(Object.values(PurchaseResultEnum));
+const KNOWN_STATUSES = new Set<string>(Object.values(ApiStatusEnum));
 
 export async function fetchStatus(signal?: AbortSignal): Promise<SaleStatus> {
   const res = await fetch('/api/sale/status', { signal });
@@ -74,11 +74,11 @@ export async function fetchSecured(signal?: AbortSignal): Promise<SecuredRespons
  * The API encodes the outcome in the JSON body even for 4xx/409, so we parse
  * regardless of status code and validate the result is a known code.
  */
-export async function attemptPurchase(): Promise<PurchaseResult> {
+export async function attemptPurchase(): Promise<ApiStatus> {
   const res = await fetch('/api/sale/purchase', { method: 'POST' });
   const data = (await res.json().catch(() => null)) as { status?: string } | null;
-  if (data && typeof data.status === 'string' && PURCHASE_RESULTS.has(data.status)) {
-    return data.status as PurchaseResult;
+  if (data && typeof data.status === 'string' && KNOWN_STATUSES.has(data.status)) {
+    return data.status as ApiStatus;
   }
   return 'SERVICE_UNAVAILABLE';
 }
