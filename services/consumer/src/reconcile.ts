@@ -66,6 +66,10 @@ if (isMainModule(import.meta.url)) {
   const log = createLogger('reconcile', env.logLevel);
   const redis = new Redis(env.redisUrl);
   const store = new OrderStore(env.databaseUrl);
+  // For CI/gating: also fail (exit 2) while orders are still pending, so a
+  // caller can retry-until-converged and distinguish lag (2) from a true
+  // anomaly (1). Off by default — pending is healthy for a cron check.
+  const failOnPending = (process.env.RECONCILE_FAIL_ON_PENDING ?? '').toLowerCase() === 'true';
 
   store
     .init()
@@ -75,7 +79,7 @@ if (isMainModule(import.meta.url)) {
       await redis.quit();
       await store.close();
       // Non-zero exit on a true anomaly so a cron/CI invocation can alert.
-      process.exit(report.anomaly ? 1 : 0);
+      process.exit(report.anomaly ? 1 : failOnPending && report.pending > 0 ? 2 : 0);
     })
     .catch((err) => {
       // eslint-disable-next-line no-console

@@ -66,14 +66,20 @@ jobs:
     name: k6 stress · oversell invariant
     runs-on: ubuntu-latest
     needs: verify
+    # Job-level env: every step that touches the compose file needs the same
+    # values (`compose run` would otherwise recreate the `server` dependency
+    # with default env, and the required SESSION_SECRET would fail even
+    # `compose down`). The token/secret are throwaway CI values that satisfy
+    # the production-strength checks (>= 32 bytes).
+    env:
+      ADMIN_RESET_ENABLED: 'true'
+      ADMIN_TOKEN: ci-stress-admin-token-1f2e3d4c5b6a7980aabbccdd
+      SESSION_SECRET: ci-stress-session-secret-0123456789abcdef0123456789
+      RATE_LIMIT_MAX: '0'
+      AUTH_REVEAL_CODES: 'true'
     steps:
       - uses: actions/checkout@v5
       - name: Bring up the full stack (reset on, rate limit off)
-        env:
-          ADMIN_RESET_ENABLED: 'true'
-          ADMIN_TOKEN: stress
-          RATE_LIMIT_MAX: '0'
-          AUTH_REVEAL_CODES: 'true'
         run: docker compose up -d --build
       - name: Wait for the edge to report healthy
         run: |
@@ -84,15 +90,23 @@ jobs:
             sleep 2
           done
           echo "stack did not become healthy"; docker compose ps; exit 1
-      - name: Run k6 (teardown fails the job on any overselling)
-        # The same env must be passed here: `compose run` recreates the `server`
-        # dependency with default env otherwise (disabling admin reset → setup 404).
-        env:
-          ADMIN_RESET_ENABLED: 'true'
-          ADMIN_TOKEN: stress
-          RATE_LIMIT_MAX: '0'
-          AUTH_REVEAL_CODES: 'true'
+      - name: Run k6 (purchased<=stock threshold + teardown fail the job on any overselling)
         run: docker compose --profile stress run --rm -e PEAK_VUS=300 k6 run /scripts/flash-sale.js
+      - name: Reconcile ledger (Redis buyers == Postgres orders, retried while draining)
+        # Proves "no lost orders" through to Postgres, not just XLEN: exit 2 =
+        # consumer still draining (retry), exit 1 = true anomaly (fail fast).
+        run: |
+          for i in $(seq 1 15); do
+            set +e
+            docker compose run --rm -e RECONCILE_FAIL_ON_PENDING=true consumer \
+              npm run -w @flashsale/consumer reconcile
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ]; then echo "converged"; exit 0; fi
+            if [ "$code" -eq 1 ]; then echo "ANOMALY: more orders than buyers"; exit 1; fi
+            sleep 2
+          done
+          echo "reconcile did not converge (consumer lag persisted)"; exit 1
       - name: Dump logs on failure
         if: failure()
         run: docker compose logs --no-color --tail 200

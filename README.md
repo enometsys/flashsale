@@ -134,9 +134,12 @@ docker-compose.yml  # full-stack orchestration
 ## Quick start — full stack (Docker)
 
 Brings up Nginx + 3 API workers + 2 consumers + Redis + Postgres, and seeds the
-sale automatically:
+sale automatically. The session-signing secret is deliberately **required** (a
+committed fallback would neutralize the production boot guard), so generate one
+first:
 
 ```bash
+export SESSION_SECRET=$(openssl rand -base64 32)
 docker compose up -d --build
 ```
 
@@ -164,19 +167,23 @@ curl -b jar.txt http://localhost:8080/api/sale/secured
 Tear down with `docker compose down -v`.
 
 > **Security defaults:** the admin reset endpoint is **disabled** by default and,
-> when enabled, requires an `X-Admin-Token`. Per-IP rate limiting is on (nginx +
-> Fastify). `SESSION_SECRET` must be overridden in production (the server refuses
-> to boot with the built-in dev sentinel under `NODE_ENV=production`); set
-> `SECURE_COOKIES=true` when serving over HTTPS. See `.env.example`.
+> when enabled in production, requires a >= 32-byte `X-Admin-Token`. Per-IP rate
+> limiting is on (nginx + Fastify). `SESSION_SECRET` has **no fallback anywhere**:
+> compose refuses to start without it, and the server refuses to boot under
+> `NODE_ENV=production` with the dev sentinel or any secret shorter than 32
+> bytes. Redis/Postgres ports bind to loopback only. Set `SECURE_COOKIES=true`
+> when serving over HTTPS. See `.env.example`.
 
 The sale defaults to **active for 1 hour starting at bring-up**, 1000 units. Override
-via env in `docker-compose.yml` / `.env` (`TOTAL_STOCK`, `SALE_START`, `SALE_END`,
-`SALE_DURATION_MS`) — see `.env.example`.
+via env (`TOTAL_STOCK`, `SALE_START`, `SALE_END`, `SALE_DURATION_MS`) — e.g.
+`TOTAL_STOCK=50 docker compose up -d` — see `.env.example`. Re-running
+`docker compose up` re-runs the one-shot seed container, but the seed **skips a
+sale that is still live** (it would otherwise wipe live buyers and orders); pass
+`FORCE_SEED=true` to overwrite anyway.
 
 ## Local development (without the full Docker stack)
 
 ```bash
-cp .env.example .env
 npm install
 npm run infra:up        # Redis + Postgres in Docker
 npm run seed            # seed the sale into Redis
@@ -184,6 +191,13 @@ npm run dev             # server (:3000) + consumer + web (:5173) together
 ```
 
 The Vite dev server proxies `/api` to the server, so open http://localhost:5173.
+
+> **Where config comes from:** the Node processes read `process.env` directly
+> and ship sensible dev defaults, so no `.env` file is needed for local dev.
+> Override inline per command — e.g. `TOTAL_STOCK=10 npm run seed` or
+> `RATE_LIMIT_MAX=0 npm run dev`. A `.env` file (see `.env.example`) is consumed
+> **only by `docker compose`** for variable interpolation in
+> `docker-compose.yml`; it is not loaded by the apps themselves.
 
 ## Testing
 
@@ -222,17 +236,22 @@ off:
 ```bash
 # Pass the SAME env to both commands — `compose run` otherwise recreates the
 # `server` dependency with default env and disables the admin reset (setup 404).
-export ADMIN_RESET_ENABLED=true ADMIN_TOKEN=stress RATE_LIMIT_MAX=0 AUTH_REVEAL_CODES=true
+# The admin token gets a generated value: in production mode the server requires
+# >= 32 bytes when the reset endpoint is enabled.
+export SESSION_SECRET=$(openssl rand -base64 32) ADMIN_TOKEN=$(openssl rand -hex 32)
+export ADMIN_RESET_ENABLED=true RATE_LIMIT_MAX=0 AUTH_REVEAL_CODES=true
 docker compose up -d --build
 docker compose --profile stress run --rm k6 run /scripts/flash-sale.js
 # tune load:  ... run --rm -e PEAK_VUS=2000 k6 run /scripts/flash-sale.js
 ```
 
 Each iteration verifies a unique identifier (`request` → `verify` → cookie, which
-is why the stack runs with `AUTH_REVEAL_CODES=true`) then attempts one purchase,
-so `PURCHASED` outcomes are capped at the seeded stock — overselling would show as
-_more winners than stock_. The `teardown` **fails the run** unless
-`remaining === 0` and `sold === totalStock`, so the invariant is machine-checked,
+is why the stack runs with `AUTH_REVEAL_CODES=true`) then attempts one purchase.
+The oversell gate is a k6 **threshold** on the client-side `purchased` counter —
+`count <= TOTAL_STOCK` — which **fails the run** on a single excess winner and
+cannot be masked by the status endpoint's display-only `remaining` clamp. The
+`teardown` additionally requires `remaining === 0` and `sold === totalStock`
+(catching a vacuous run that sold nothing), so the invariant is machine-checked,
 not eyeballed. `409 SOLD_OUT` is an expected status once stock is gone (not a
 failure).
 
@@ -251,6 +270,11 @@ iteration running the full `request → verify → purchase` flow:
 | **Oversold**                                           | **0**                                                 |
 | Distinct buyers persisted to Postgres                  | **= winners**, lag 0 (eventual consistency converges) |
 | `teardown` invariant (`remaining===0`, `sold===stock`) | **✓ passed**                                          |
+
+The Postgres row is produced by the reconciliation job (`docker compose run --rm
+consumer npm run -w @flashsale/consumer reconcile`), which CI now runs after the
+k6 job and **fails on any anomaly** — so "no lost orders" is machine-checked
+through to the ledger, not just at the stream.
 
 The headline numbers — **0 oversold, exactly `stock` winners, 0 server errors**,
 and a teardown that _fails the build_ on any violation — are the proof the
@@ -274,7 +298,17 @@ docker kill $(docker compose ps -q consumer | head -1)
 
 # Reconcile Redis (buyers) against Postgres (orders) — drift detection + alert.
 npm run -w @flashsale/consumer reconcile
+
+# Re-drive dead-lettered orders into Postgres (idempotent, so always safe).
+npm run -w @flashsale/consumer replay-dlq
 ```
+
+> **Reconcile scope:** reconciliation is valid **within a single seed epoch**.
+> The admin reset / a forced re-seed wipes Redis but deliberately not Postgres
+> (the API has no Postgres dependency by design), so rows from earlier epochs
+> remain in the ledger and a reconcile run that spans a reset will report a
+> false `persisted > buyers` anomaly. Reset, run your scenario, reconcile —
+> in that order.
 
 **Durability honesty.** Redis runs AOF with `appendfsync everysec`, so a hard crash
 can lose up to ~1s of writes. Because the stock decrement, buyer record, and stream

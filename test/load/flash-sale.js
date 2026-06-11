@@ -15,6 +15,10 @@ import { Counter } from 'k6/metrics';
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
 const PEAK_VUS = Number(__ENV.PEAK_VUS || 1000);
 const ADMIN_TOKEN = __ENV.ADMIN_TOKEN || '';
+// Must come from __ENV (setup() data can't feed `options`); the compose k6
+// service passes the same TOTAL_STOCK the seed received, so the threshold and
+// the seeded stock can't drift apart.
+const TOTAL_STOCK = Number(__ENV.TOTAL_STOCK || 1000);
 
 const purchased = new Counter('purchased');
 const alreadyPurchased = new Counter('already_purchased');
@@ -40,6 +44,10 @@ export const options = {
   thresholds: {
     http_req_failed: ['rate<0.01'],
     checks: ['rate>0.99'],
+    // THE oversell gate: more PURCHASED outcomes than stock fails the run.
+    // Counted client-side from response bodies, so it cannot be masked by the
+    // status endpoint's display-only `remaining` clamp (Math.max(0, ...)).
+    purchased: [`count<=${TOTAL_STOCK}`],
   },
 };
 
@@ -103,10 +111,12 @@ export function teardown(data) {
   const sold = s.totalStock - s.remaining;
   console.log(`[result] remaining=${s.remaining} totalStock=${s.totalStock} sold=${sold}`);
 
-  // Hard invariant: the load far exceeds stock, so the sale must be exactly sold
-  // out — never oversold (remaining < 0) and never short (remaining > 0).
+  // Hard invariant: the load far exceeds stock, so the sale must be exactly
+  // sold out. These status-endpoint checks complement (not replace) the
+  // `purchased count<=stock` threshold above: `remaining` here is the clamped
+  // display value, so the threshold is what would actually catch an oversell,
+  // while `fully sold out` catches a vacuous run that never sold anything.
   const ok = check(s, {
-    'no overselling (remaining >= 0)': (st) => st.remaining >= 0,
     'fully sold out (remaining === 0)': (st) => st.remaining === 0,
     'sold exactly the seeded stock': (st) => st.totalStock - st.remaining === data.totalStock,
   });

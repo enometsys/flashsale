@@ -104,6 +104,21 @@ export function loadServerEnv(env: NodeJS.ProcessEnv = process.env): ServerEnv {
     }
   }
 
+  // The admin token guards a sale-wiping endpoint; in production it gets the
+  // same strength floor as the session secret (one header resets the sale).
+  const adminResetEnabled = bool(env.ADMIN_RESET_ENABLED, false);
+  const adminToken = env.ADMIN_TOKEN ?? '';
+  if (
+    isProd &&
+    adminResetEnabled &&
+    Buffer.byteLength(adminToken, 'utf8') < MIN_SESSION_SECRET_BYTES
+  ) {
+    throw new Error(
+      `ADMIN_TOKEN must be at least ${MIN_SESSION_SECRET_BYTES} bytes when the reset endpoint ` +
+        'is enabled in production (generate one with `openssl rand -hex 32`)',
+    );
+  }
+
   const corsOrigins = (env.CORS_ORIGIN ?? 'http://localhost:5173,http://localhost:8080')
     .split(',')
     .map((o) => o.trim())
@@ -120,8 +135,8 @@ export function loadServerEnv(env: NodeJS.ProcessEnv = process.env): ServerEnv {
     saleId: env.SALE_ID ?? 'ss-2026',
     port: num('PORT', env.PORT, 3000),
     host: env.HOST ?? '0.0.0.0',
-    adminResetEnabled: bool(env.ADMIN_RESET_ENABLED, false),
-    adminToken: env.ADMIN_TOKEN ?? '',
+    adminResetEnabled,
+    adminToken,
     sessionSecret,
     corsOrigins,
     trustProxy: parseTrustProxy(env.TRUST_PROXY),

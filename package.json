@@ -11,8 +11,8 @@
     "packages/*"
   ],
   "scripts": {
-    "infra:up": "docker compose up -d redis postgres",
-    "infra:down": "docker compose down",
+    "infra:up": "SESSION_SECRET=${SESSION_SECRET:-unused-by-infra-services} docker compose up -d redis postgres",
+    "infra:down": "SESSION_SECRET=${SESSION_SECRET:-unused-by-infra-services} docker compose down",
     "seed": "npm run -w @flashsale/server seed",
     "dev": "npm run dev -w @flashsale/server & npm run dev -w @flashsale/consumer & npm run dev -w @flashsale/web & wait",
     "build": "npm run build --workspaces --if-present",
@@ -27,8 +27,8 @@
     "stress": "npm run -w @flashsale/server stress",
     "stress:k6": "docker compose --profile stress run --rm k6 run /scripts/flash-sale.js",
     "up": "docker compose up -d --build",
-    "down": "docker compose down -v",
-    "logs": "docker compose logs -f"
+    "down": "SESSION_SECRET=${SESSION_SECRET:-unused-by-infra-services} docker compose down -v",
+    "logs": "SESSION_SECRET=${SESSION_SECRET:-unused-by-infra-services} docker compose logs -f"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
