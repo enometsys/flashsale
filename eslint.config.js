@@ -17,7 +17,27 @@ export default tseslint.config(
     ignores: ['**/dist/**', '**/build/**', '**/coverage/**', '**/node_modules/**', '**/*.lua'],
   },
   js.configs.recommended,
-  ...tseslint.configs.recommended,
+  ...tseslint.configs.recommendedTypeChecked,
+
+  // Type-aware linting needs a TS project per file; the Project Service
+  // resolves each file through its workspace tsconfig (including apps/web's
+  // solution-style references).
+  {
+    files: ['**/*.{ts,tsx}'],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+  },
+
+  // Plain-JS files (this config, the k6 script) have no TS project — exempt
+  // them from the type-aware rule set.
+  {
+    files: ['**/*.js', '**/*.mjs'],
+    ...tseslint.configs.disableTypeChecked,
+  },
 
   // Repo-wide rules.
   {
@@ -46,16 +66,29 @@ export default tseslint.config(
     languageOptions: { globals: { ...globals.browser } },
     plugins: { 'react-hooks': reactHooks, 'jsx-a11y': jsxA11y },
     rules: {
-      ...reactHooks.configs['recommended-latest'].rules,
+      ...reactHooks.configs.flat.recommended.rules,
       ...jsxA11y.flatConfigs.recommended.rules,
     },
   },
 
-  // Tests (Vitest globals; console allowed for debugging).
+  // Tests (Vitest globals; console allowed for debugging). The unsafe-* family
+  // is relaxed here: LightMyRequest's `.json()` and raw ioredis replies are
+  // typed `any` by their libraries, and asserting through them is the whole
+  // point of an integration test; `unbound-method`/`require-await` trip on
+  // idiomatic vitest mock/stub patterns. Production code keeps all of them.
   {
     files: ['**/test/**/*.{ts,tsx}', '**/*.test.{ts,tsx}'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
-    rules: { 'no-console': 'off' },
+    rules: {
+      'no-console': 'off',
+      '@typescript-eslint/no-unsafe-assignment': 'off',
+      '@typescript-eslint/no-unsafe-argument': 'off',
+      '@typescript-eslint/no-unsafe-call': 'off',
+      '@typescript-eslint/no-unsafe-member-access': 'off',
+      '@typescript-eslint/no-unsafe-return': 'off',
+      '@typescript-eslint/unbound-method': 'off',
+      '@typescript-eslint/require-await': 'off',
+    },
   },
 
   // k6 load script runs in the k6 runtime with its own globals; it isn't part of

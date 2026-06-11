@@ -66,9 +66,10 @@ export class OrderStore {
   }
 
   async countOrders(saleId: string): Promise<number> {
-    const res = await this.pool.query('SELECT COUNT(*)::int AS n FROM orders WHERE sale_id = $1', [
-      saleId,
-    ]);
+    const res = await this.pool.query<{ n: number }>(
+      'SELECT COUNT(*)::int AS n FROM orders WHERE sale_id = $1',
+      [saleId],
+    );
     return res.rows[0]?.n ?? 0;
   }
 

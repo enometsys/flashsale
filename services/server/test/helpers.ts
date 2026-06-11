@@ -90,7 +90,7 @@ export async function createRig(opts: RigOptions = {}): Promise<TestRig> {
       url: '/api/session/request',
       payload: { identifier: userId },
     });
-    const { code } = requested.json() as { code?: string };
+    const { code } = requested.json();
     if (!code) {
       throw new Error(`no verification code (status ${requested.statusCode}): ${requested.body}`);
     }

@@ -39,6 +39,13 @@ export function registerLoadShedding(app: FastifyInstance, maxInflight: number):
     admitted.add(req);
   });
 
-  app.addHook('onResponse', async (req) => release(req));
-  app.addHook('onRequestAbort', async (req) => release(req));
+  // Callback-style hooks: release is synchronous, so no promise is needed.
+  app.addHook('onResponse', (req, _reply, done) => {
+    release(req);
+    done();
+  });
+  app.addHook('onRequestAbort', (req, done) => {
+    release(req);
+    done();
+  });
 }

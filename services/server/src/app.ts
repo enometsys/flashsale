@@ -146,7 +146,7 @@ export function buildApp(opts: BuildAppOptions): FastifyInstance {
   // `onRoute` hook, which only fires for routes registered after it finishes
   // loading; routes added synchronously to the root would silently miss it (the
   // global limit and the per-route caps would never apply).
-  app.register(async (instance) => {
+  app.register((instance, _pluginOpts, done) => {
     registerSaleRoutes(instance, {
       service,
       auth,
@@ -155,6 +155,7 @@ export function buildApp(opts: BuildAppOptions): FastifyInstance {
       rateLimit: opts.rateLimit || undefined,
       secureCookies: opts.secureCookies ?? false,
     });
+    done();
   });
 
   return app;

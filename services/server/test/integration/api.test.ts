@@ -294,7 +294,7 @@ describe.skipIf(!HAS_REDIS)('sale API (integration)', () => {
       url: '/api/session/request',
       payload: { identifier: 'replayer' },
     });
-    const { code } = requested.json() as { code: string };
+    const { code } = requested.json();
 
     const first = await rig.app.inject({
       method: 'POST',
@@ -317,7 +317,7 @@ describe.skipIf(!HAS_REDIS)('sale API (integration)', () => {
       url: '/api/session/request',
       payload: { identifier: 'slowpoke' },
     });
-    const { code } = requested.json() as { code: string };
+    const { code } = requested.json();
 
     // Simulate the 10-minute TTL elapsing.
     await rig.redis.pexpire('auth:verify:code:slowpoke', 1);
