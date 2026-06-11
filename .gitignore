@@ -9,3 +9,4 @@ coverage/
 .vite/
 apps/web/dist/
 .playwright-mcp/
+*.tsbuildinfo

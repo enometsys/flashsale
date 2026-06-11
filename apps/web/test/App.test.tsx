@@ -8,12 +8,13 @@ vi.mock('../src/api.js', () => ({
   verifyCode: vi.fn(),
   fetchSecured: vi.fn(),
   attemptPurchase: vi.fn(),
+  logout: vi.fn(),
 }));
 
 import { App } from '../src/App.js';
 import { useSaleStatus } from '../src/hooks/use-sale-status.js';
-import { attemptPurchase, requestCode, verifyCode, fetchSecured } from '../src/api.js';
-import type { SaleStatus } from '../src/api.js';
+import { attemptPurchase, requestCode, verifyCode, fetchSecured, logout } from '../src/api.js';
+import type { ApiStatus, SaleStatus } from '../src/api.js';
 
 function status(over: Partial<SaleStatus> = {}): SaleStatus {
   const now = Date.now();
@@ -139,5 +140,100 @@ describe('App', () => {
     await userEvent.click(screen.getByRole('button', { name: /buy now/i }));
     const live = await screen.findByText(/secured the item/i);
     expect(live.closest('[aria-live]')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  // Every ApiStatus outcome maps to user-readable feedback. The Record type
+  // makes a MISSING entry a compile error; this pins the runtime wiring.
+  it.each<[ApiStatus, RegExp | string]>([
+    ['PURCHASED', /secured the item/i],
+    ['ALREADY_PURCHASED', /already secured this item/i],
+    ['SOLD_OUT', /sold out/i],
+    ['SALE_ENDED', /sale has ended/i],
+    ['SALE_NOT_STARTED', /not started yet/i],
+    ['INVALID_REQUEST', /valid user identifier/i],
+    ['UNAUTHENTICATED', /session expired/i],
+    ['RATE_LIMITED', /slow down/i],
+    ['BUSY', /try again in a moment/i],
+    ['SERVICE_UNAVAILABLE', 'Service is busy — please try again.'],
+  ])('shows feedback for a %s outcome', async (outcome, text) => {
+    (useSaleStatus as Mock).mockReturnValue({ status: status(), error: false, skewMs: 0 });
+    (attemptPurchase as Mock).mockResolvedValue(outcome);
+    render(<App />);
+    await verifyAs('alice');
+    await userEvent.click(screen.getByRole('button', { name: /buy now/i }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+
+  it('shows service-unavailable feedback when the purchase call itself rejects', async () => {
+    (useSaleStatus as Mock).mockReturnValue({ status: status(), error: false, skewMs: 0 });
+    (attemptPurchase as Mock).mockRejectedValue(new Error('network down'));
+    render(<App />);
+    await verifyAs('alice');
+    await userEvent.click(screen.getByRole('button', { name: /buy now/i }));
+    expect(await screen.findByText('Service is busy — please try again.')).toBeInTheDocument();
+  });
+
+  it('submits the identifier form via Enter (form semantics)', async () => {
+    (useSaleStatus as Mock).mockReturnValue({ status: status(), error: false, skewMs: 0 });
+    render(<App />);
+    await userEvent.type(screen.getByLabelText(/identifier/i), 'alice{Enter}');
+    expect(requestCode).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId('dev-code')).toBeInTheDocument();
+  });
+
+  it('ignores Enter-mashing while a request is in flight (busy guard)', async () => {
+    (useSaleStatus as Mock).mockReturnValue({ status: status(), error: false, skewMs: 0 });
+    // A request that never resolves keeps the form busy.
+    (requestCode as Mock).mockImplementation(() => new Promise(() => {}));
+    render(<App />);
+    const input = screen.getByLabelText(/identifier/i);
+    await userEvent.type(input, 'alice{Enter}');
+    await userEvent.type(input, '{Enter}{Enter}');
+    expect(requestCode).toHaveBeenCalledTimes(1);
+  });
+
+  it('advances to ready when verification succeeds but the secured check fails', async () => {
+    // The cookie IS set at this point; a transient fetchSecured failure must
+    // not dead-end the user on a "Verification failed" they can't retry
+    // (the code was consumed server-side).
+    (useSaleStatus as Mock).mockReturnValue({ status: status(), error: false, skewMs: 0 });
+    (fetchSecured as Mock)
+      .mockResolvedValueOnce(null) // mount-time resume: no session
+      .mockRejectedValueOnce(new Error('blip')); // post-verify check fails
+    render(<App />);
+    await userEvent.type(screen.getByLabelText(/identifier/i), 'alice');
+    await userEvent.click(screen.getByRole('button', { name: /send verification code/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /verify & continue/i }));
+    expect(await screen.findByRole('button', { name: /buy now/i })).toBeEnabled();
+    expect(screen.queryByText(/verification failed/i)).not.toBeInTheDocument();
+  });
+
+  it('clears the session cookie when switching identifiers', async () => {
+    (useSaleStatus as Mock).mockReturnValue({ status: status(), error: false, skewMs: 0 });
+    render(<App />);
+    await verifyAs('alice');
+    await userEvent.click(screen.getByRole('button', { name: /\(change\)/i }));
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /send verification code/i })).toBeInTheDocument();
+  });
+
+  it('a late session-resume cannot clobber a flow the user already started', async () => {
+    (useSaleStatus as Mock).mockReturnValue({ status: status(), error: false, skewMs: 0 });
+    // Mount-time resume resolves SLOWLY with an old identity...
+    let resolveResume!: (v: unknown) => void;
+    (fetchSecured as Mock).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveResume = resolve)),
+    );
+    render(<App />);
+    // ...while the user starts verifying a different identifier.
+    await userEvent.type(screen.getByLabelText(/identifier/i), 'new-me');
+    await userEvent.click(screen.getByRole('button', { name: /send verification code/i }));
+    await screen.findByTestId('dev-code');
+    // The stale resume finally lands — it must NOT yank the user to 'ready'.
+    resolveResume({ userId: 'old-me', secured: true });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /verify & continue/i })).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/old-me/)).not.toBeInTheDocument();
   });
 });

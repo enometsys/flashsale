@@ -70,9 +70,23 @@ export async function fetchSecured(signal?: AbortSignal): Promise<SecuredRespons
 }
 
 /**
+ * Map an HTTP status to an outcome when the body couldn't provide one. The
+ * edge (nginx) answers its own 429s with an HTML body, so without this
+ * fallback an edge-level throttle would read as "service broken" instead of
+ * "slow down".
+ */
+function statusFromHttp(code: number): ApiStatus {
+  if (code === 429) return 'RATE_LIMITED';
+  if (code === 401) return 'UNAUTHENTICATED';
+  if (code === 400) return 'INVALID_REQUEST';
+  return 'SERVICE_UNAVAILABLE';
+}
+
+/**
  * Attempt a purchase. Identity comes from the session cookie, never the body.
  * The API encodes the outcome in the JSON body even for 4xx/409, so we parse
- * regardless of status code and validate the result is a known code.
+ * regardless of status code and validate the result is a known code; when the
+ * body is non-JSON or unknown, fall back on the HTTP status code.
  */
 export async function attemptPurchase(): Promise<ApiStatus> {
   const res = await fetch('/api/sale/purchase', { method: 'POST' });
@@ -80,5 +94,14 @@ export async function attemptPurchase(): Promise<ApiStatus> {
   if (data && typeof data.status === 'string' && KNOWN_STATUSES.has(data.status)) {
     return data.status as ApiStatus;
   }
-  return 'SERVICE_UNAVAILABLE';
+  return statusFromHttp(res.status);
+}
+
+/**
+ * Clear the session cookie. Sessions are stateless JWTs, so this IS the
+ * complete logout semantics. Best-effort: a network failure just means the
+ * cookie lingers until it expires.
+ */
+export async function logout(): Promise<void> {
+  await fetch('/api/session/logout', { method: 'POST' }).catch(() => {});
 }
