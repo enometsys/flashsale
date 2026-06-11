@@ -276,9 +276,10 @@ iteration running the full `request → verify → purchase` flow:
 | `teardown` invariant (`remaining===0`, `sold===stock`) | **✓ passed**                                          |
 
 The Postgres row is produced by the reconciliation job (`docker compose run --rm
-consumer npm run -w @flashsale/consumer reconcile`), which CI now runs after the
-k6 job and **fails on any anomaly** — so "no lost orders" is machine-checked
-through to the ledger, not just at the stream.
+consumer node services/consumer/dist/reconcile.js`, or host-side
+`npm run -w @flashsale/consumer reconcile`), which CI now runs after the k6 job
+and **fails on any anomaly** — so "no lost orders" is machine-checked through to
+the ledger, not just at the stream.
 
 The headline numbers — **0 oversold, exactly `stock` winners, 0 server errors**,
 and a teardown that _fails the build_ on any violation — are the proof the

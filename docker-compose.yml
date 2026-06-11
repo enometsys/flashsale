@@ -68,7 +68,9 @@ services:
     build:
       context: .
       dockerfile: services/server/Dockerfile
-    command: ['npm', 'run', '-w', '@flashsale/server', 'seed']
+    # The image ships compiled JS only (no npm scripts with tsx), so invoke the
+    # built seed entrypoint directly.
+    command: ['node', 'services/server/dist/seed.js']
     # Interpolated (not hard-coded) so the README-documented overrides actually
     # reach the seed: TOTAL_STOCK=50 docker compose up -d works. Empty strings
     # (from `${VAR:-}`) are treated as unset by resolveSeedConfig.

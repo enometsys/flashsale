@@ -99,7 +99,7 @@ jobs:
           for i in $(seq 1 15); do
             set +e
             docker compose run --rm -e RECONCILE_FAIL_ON_PENDING=true consumer \
-              npm run -w @flashsale/consumer reconcile
+              node services/consumer/dist/reconcile.js
             code=$?
             set -e
             if [ "$code" -eq 0 ]; then echo "converged"; exit 0; fi

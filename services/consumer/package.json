@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc --noEmit",
-    "start": "node --import tsx src/index.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
     "reconcile": "node --import tsx src/reconcile.ts",
     "replay-dlq": "node --import tsx src/replay-dlq.ts",
     "test": "vitest run"
@@ -15,12 +16,12 @@
     "@flashsale/contracts": "*",
     "ioredis": "^5.4.2",
     "pg": "^8.13.1",
-    "pino": "^10.3.1",
-    "tsx": "^4.19.2"
+    "pino": "^10.3.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
     "typescript": "^5.9.3",
     "vitest": "^4.1.8"
   }
