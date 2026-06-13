@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Cancel superseded runs on the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    # Single supported runtime: Node 24 (Active LTS) — the same line the Docker
+    # images run. engines pins >=24, so there is no older floor to verify.
+    name: lint · typecheck · test (node 24)
+    runs-on: ubuntu-latest
+
+    services:
+      redis:
+        image: redis:8.4-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 5
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: flashsale
+          POSTGRES_PASSWORD: flashsale
+          POSTGRES_DB: flashsale
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U flashsale"
+          --health-interval 5s --health-timeout 3s --health-retries 5
+
+    env:
+      REDIS_URL: redis://localhost:6379
+      DATABASE_URL: postgres://flashsale:flashsale@localhost:5432/flashsale
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      # The lockfile was regenerated from scratch (no node_modules present), which
+      # records EVERY platform's optional native bindings (@rolldown/binding-*,
+      # @esbuild/*) — sidestepping npm/cli#4828, where an incrementally-updated
+      # mac lockfile omitted Linux binaries. `npm ci` therefore installs the
+      # pinned tree the repo was developed against, on any platform.
+      - run: npm ci --no-audit --no-fund
+      - name: Lint
+        run: npm run lint
+      - name: Format check
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test (web · shared)
+        run: npm run test -w @flashsale/web -w @flashsale/shared
+      - name: Test with coverage gate (server · consumer — thresholds fail the job)
+        run: npm run test:coverage -w @flashsale/server -w @flashsale/consumer
+      - name: Upload coverage (lcov)
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: coverage-lcov
+          path: |
+            services/server/coverage/lcov.info
+            services/consumer/coverage/lcov.info
+          if-no-files-found: warn
+      - name: Contract drift gate (openapi.json and the generated web client types)
+        run: |
+          npm run -w @flashsale/server openapi
+          npm run -w @flashsale/web generate:api
+          git diff --exit-code -- docs/openapi.json apps/web/src/lib/api-types.d.ts
+
+  stress:
+    name: k6 stress · oversell invariant
+    runs-on: ubuntu-latest
+    needs: verify
+    # Job-level env: every step that touches the compose file needs the same
+    # values (`compose run` would otherwise recreate the `server` dependency
+    # with default env, and the required SESSION_SECRET would fail even
+    # `compose down`). The token/secret are throwaway CI values that satisfy
+    # the production-strength checks (>= 32 bytes).
+    env:
+      ADMIN_RESET_ENABLED: 'true'
+      ADMIN_TOKEN: ci-stress-admin-token-1f2e3d4c5b6a7980aabbccdd
+      SESSION_SECRET: ci-stress-session-secret-0123456789abcdef0123456789
+      RATE_LIMIT_MAX: '0'
+      # The ci profile's sellout-boundary math assumes this stock size; the
+      # same value reaches the seed and the k6 thresholds via compose.
+      TOTAL_STOCK: '3000'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Bring up the full stack (reset on, rate limit off)
+        run: docker compose up -d --build
+      - name: Wait for the edge to report healthy
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/health >/dev/null 2>&1; then
+              echo "healthy"; exit 0
+            fi
+            sleep 2
+          done
+          echo "stack did not become healthy"; docker compose ps; exit 1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install Playwright
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Seed a small sale for e2e (sold-out spec drains it)
+        run: docker compose run --rm -e TOTAL_STOCK=40 -e FORCE_SEED=true seed
+      - name: Run Playwright e2e (browser → nginx → workers → Redis → consumer → Postgres)
+        run: BASE_URL=http://localhost:8080 npm run test:e2e
+      - name: Upload e2e report
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: e2e-report
+          path: |
+            test/e2e/report
+            test/e2e/results
+          if-no-files-found: warn
+      - name: Restore the k6 sale (fresh epoch — e2e ledger rows would trip the reconcile gate)
+        run: |
+          docker compose run --rm -e TOTAL_STOCK=3000 -e FORCE_SEED=true seed
+          docker compose exec -T postgres psql -U flashsale -d flashsale -c 'TRUNCATE orders'
+      - name: Run k6 multi-phase suite (oversell + boundary + latency thresholds gate the job)
+        # The grafana/k6 image runs as a non-root user; pre-create the report
+        # sink so the bind mount is writable.
+        run: |
+          mkdir -p test/load/results && chmod 0777 test/load/results
+          docker compose --profile stress run --rm -e PROFILE=ci k6 run /scripts/flash-sale.js
+      - name: Upload k6 report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: k6-report
+          path: |
+            test/load/results/summary.json
+            test/load/results/report.html
+          if-no-files-found: warn
+      - name: Reconcile ledger (Redis buyers == Postgres orders, retried while draining)
+        # Proves "no lost orders" through to Postgres, not just XLEN: exit 2 =
+        # consumer still draining (retry), exit 1 = true anomaly (fail fast).
+        run: |
+          for i in $(seq 1 15); do
+            set +e
+            docker compose run --rm -e RECONCILE_FAIL_ON_PENDING=true consumer \
+              node services/consumer/dist/reconcile.js
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ]; then echo "converged"; exit 0; fi
+            if [ "$code" -eq 1 ]; then echo "ANOMALY: more orders than buyers"; exit 1; fi
+            sleep 2
+          done
+          echo "reconcile did not converge (consumer lag persisted)"; exit 1
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
