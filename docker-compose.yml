@@ -1,0 +1,237 @@
+# Full "everything live" topology: Nginx load balancer → 3 stateless Fastify
+# workers → Redis (atomic Lua) → Redis Streams → 2 persistence consumers →
+# Postgres. Redis and Postgres ports are published so host-run seed/tests/stress
+# can target the same instances.
+#
+# Secrets/config come from the environment (see .env.example). Sensible dev
+# defaults are inlined via ${VAR:-default} EXCEPT SESSION_SECRET, which is
+# deliberately required (a committed fallback would neutralize the production
+# boot guard that rejects weak secrets):
+#   export SESSION_SECRET=$(openssl rand -base64 32)
+# Production must also override POSTGRES_PASSWORD and keep
+# ADMIN_RESET_ENABLED=false.
+#
+# NOTE: images are pinned to a version tag; pin to a @sha256 digest in CI
+# (Renovate/Dependabot) for fully reproducible, supply-chain-safe builds.
+services:
+  redis:
+    image: redis:8.4-alpine
+    # AOF persistence so unacked stream entries survive a restart — the stream is
+    # the durability bridge between "stock taken" and "order persisted".
+    command: ['redis-server', '--appendonly', 'yes', '--appendfsync', 'everysec']
+    # Loopback-only: published for host-run seed/tests, but an unauthenticated
+    # Redis must not listen on every interface of a shared network.
+    ports:
+      - '127.0.0.1:6379:6379'
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-flashsale}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flashsale}
+      POSTGRES_DB: ${POSTGRES_DB:-flashsale}
+    # Loopback-only, same reasoning as Redis (default credentials).
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      # postgres:18 moved PGDATA under /var/lib/postgresql/<major>; mounting the
+      # parent (not .../data) is the 18+ convention. A volume initialized by
+      # <=16 must be wiped first: docker compose down -v.
+      - pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-flashsale}']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+
+  # One-shot: seed the sale into Redis on bring-up, then exit.
+  seed:
+    build:
+      context: .
+      dockerfile: services/server/Dockerfile
+    # The image ships compiled JS only (no npm scripts with tsx), so invoke the
+    # built seed entrypoint directly.
+    command: ['node', 'services/server/dist/seed.js']
+    # Interpolated (not hard-coded) so the README-documented overrides actually
+    # reach the seed: TOTAL_STOCK=50 docker compose up -d works. Empty strings
+    # (from `${VAR:-}`) are treated as unset by resolveSeedConfig.
+    environment:
+      REDIS_URL: redis://redis:6379
+      SALE_ID: ss-2026
+      PRODUCT_ID: p1
+      TOTAL_STOCK: ${TOTAL_STOCK:-1000}
+      SALE_DURATION_MS: ${SALE_DURATION_MS:-3600000}
+      SALE_START: ${SALE_START:-}
+      SALE_END: ${SALE_END:-}
+      # The seed skips a still-live sale (a compose re-up must not wipe live
+      # buyers/orders); set FORCE_SEED=true to overwrite anyway.
+      FORCE_SEED: ${FORCE_SEED:-false}
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: 'no'
+
+  # One-shot: rebuild Redis from the Postgres ledger before workers admit
+  # traffic. Closes the post-crash oversell seam: an AOF rewind can forget
+  # winners the consumer already persisted, and reselling their units would
+  # leave the ledger with more orders than stock. Idempotent — a no-op when
+  # Redis is already consistent.
+  hydrate:
+    build:
+      context: .
+      dockerfile: services/consumer/Dockerfile
+    command: ['node', 'services/consumer/dist/hydrate.js']
+    environment:
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://${POSTGRES_USER:-flashsale}:${POSTGRES_PASSWORD:-flashsale}@postgres:5432/${POSTGRES_DB:-flashsale}
+      SALE_ID: ss-2026
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    restart: 'no'
+
+  server:
+    build:
+      context: .
+      dockerfile: services/server/Dockerfile
+    environment:
+      NODE_ENV: production
+      REDIS_URL: redis://redis:6379
+      SALE_ID: ss-2026
+      PORT: '3000'
+      # Identity/session signing — REQUIRED, no fallback: a committed default
+      # would sail through the app's own production boot guard and ship a
+      # known JWT key. Generate one per bring-up:
+      #   export SESSION_SECRET=$(openssl rand -base64 32)
+      # Served over plain HTTP locally, so SECURE_COOKIES stays off; set it
+      # true behind HTTPS.
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET first, e.g.  export SESSION_SECRET=$(openssl rand -base64 32)}
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      # Reset is off by default; the stress workflow turns it on with a token.
+      ADMIN_RESET_ENABLED: ${ADMIN_RESET_ENABLED:-false}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+      # Per-IP rate limit (0 disables — used by the single-source load test).
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-60}
+      # Load shedding: a worker over this event-loop lag (ms) sheds 503 BUSY
+      # before the hot path (@fastify/under-pressure). 0 disables.
+      MAX_EVENT_LOOP_DELAY_MS: ${MAX_EVENT_LOOP_DELAY_MS:-1000}
+      # Trust exactly one proxy hop (the nginx edge). A hop COUNT is spoof-safe;
+      # `true` would let a client forge X-Forwarded-For to dodge rate limiting.
+      TRUST_PROXY: '1'
+    depends_on:
+      redis:
+        condition: service_healthy
+      hydrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    deploy:
+      replicas: 3
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 256M
+
+  consumer:
+    build:
+      context: .
+      dockerfile: services/consumer/Dockerfile
+    environment:
+      NODE_ENV: production
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://${POSTGRES_USER:-flashsale}:${POSTGRES_PASSWORD:-flashsale}@postgres:5432/${POSTGRES_DB:-flashsale}
+      SALE_ID: ss-2026
+      CONSUMER_GROUP: order-writers
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      hydrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+  # SPA built to static assets and served by its own Nginx (not `vite preview`).
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:80/']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  nginx:
+    image: nginx:1.30-alpine
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - '8080:8080'
+    depends_on:
+      server:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Stress profile. Targets the API workers directly (bypassing the edge rate
+  # limiter, which would correctly throttle a single-source flood). The suite
+  # sizes its sellout boundary from TOTAL_STOCK, so seed the matching stock:
+  # full profile (~4.5 min) needs TOTAL_STOCK=20000, ci (~2 min) TOTAL_STOCK=3000.
+  #   export SESSION_SECRET=$(openssl rand -base64 32) ADMIN_TOKEN=$(openssl rand -hex 32)
+  #   TOTAL_STOCK=20000 FORCE_SEED=true \
+  #     ADMIN_RESET_ENABLED=true RATE_LIMIT_MAX=0 docker compose up -d --build
+  #   TOTAL_STOCK=20000 ADMIN_RESET_ENABLED=true RATE_LIMIT_MAX=0 \
+  #     docker compose --profile stress run --rm k6 run /scripts/flash-sale.js
+  # (append `-e PROFILE=ci` to the run for the short profile)
+  # Reports land in ./test/load/results/ (summary.json + report.html).
+  k6:
+    image: grafana/k6:1.5.0
+    profiles: ['stress']
+    volumes:
+      - ./test/load:/scripts:ro
+      - ./test/load/results:/results
+    environment:
+      BASE_URL: http://server:3000
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # Keeps the script's winners<=stock threshold coupled to the seeded stock.
+      TOTAL_STOCK: ${TOTAL_STOCK:-1000}
+      RESULTS_DIR: /results
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  redis_data:
+  pg_data:
