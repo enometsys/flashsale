@@ -1,0 +1,50 @@
+{
+  "name": "flash-sale-system",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "High-throughput flash sale platform (Fastify + Redis + Postgres + Redis Streams)",
+  "packageManager": "npm@11.12.1",
+  "workspaces": [
+    "apps/*",
+    "services/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "infra:up": "SESSION_SECRET=${SESSION_SECRET:-unused-by-infra-services} docker compose up -d redis postgres",
+    "infra:down": "SESSION_SECRET=${SESSION_SECRET:-unused-by-infra-services} docker compose down",
+    "seed": "npm run -w @flashsale/server seed",
+    "dev": "npm run -w @flashsale/shared build && { npm run dev -w @flashsale/server & npm run dev -w @flashsale/consumer & npm run dev -w @flashsale/web & wait; }",
+    "build": "npm run -w @flashsale/shared build && npm run -w @flashsale/server build && npm run -w @flashsale/consumer build && npm run -w @flashsale/web build",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test --workspaces --if-present",
+    "test:unit": "npm run -w @flashsale/server test:unit",
+    "test:integration": "npm run -w @flashsale/server test:integration",
+    "stress": "npm run -w @flashsale/server stress",
+    "stress:k6": "docker compose --profile stress run --rm k6 run /scripts/flash-sale.js",
+    "up": "docker compose up -d --build",
+    "down": "SESSION_SECRET=${SESSION_SECRET:-unused-by-infra-services} docker compose down -v",
+    "logs": "SESSION_SECRET=${SESSION_SECRET:-unused-by-infra-services} docker compose logs -f",
+    "test:e2e": "playwright test --config test/e2e/playwright.config.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.4",
+    "@playwright/test": "^1.60.0",
+    "eslint": "^9.39.4",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-jsx-a11y": "^6.10.2",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-unicorn": "^65.0.1",
+    "globals": "^17.6.0",
+    "prettier": "^3.8.4",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.61.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

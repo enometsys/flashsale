@@ -1,0 +1,15 @@
+**/dist/**
+**/build/**
+**/coverage/**
+**/node_modules/**
+package-lock.json
+*.lua
+# The original take-home brief — kept verbatim.
+docs/requirements.md
+# Generated from the Fastify route schemas by print-openapi.ts and diff-gated
+# in CI — must stay byte-identical to the generator's output.
+docs/openapi.json
+# Generated from docs/openapi.json by openapi-typescript and diff-gated in CI.
+apps/web/src/lib/api-types.d.ts
+# Vendored third-party bundle (see its header) — not ours to reformat.
+test/load/lib/k6-reporter.js

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+coverage/
+*.log
+.env
+.env.local
+.DS_Store
+.vite/
+apps/web/dist/
+.playwright-mcp/
+*.tsbuildinfo
+test/load/results/
+test/e2e/results/
+test/e2e/report/

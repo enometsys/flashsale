@@ -1,0 +1,16 @@
+**/node_modules
+**/dist
+**/coverage
+.git
+*.log
+.env
+.env.*
+.DS_Store
+# Not needed in any build context
+**/*.test.ts
+**/test
+docs
+tools
+infra
+*.md
+.playwright-mcp
